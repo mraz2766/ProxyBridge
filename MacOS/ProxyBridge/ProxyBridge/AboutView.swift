@@ -9,55 +9,40 @@ struct AboutView: View {
     }
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 0) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 72, height: 72)
+                .padding(.top, 36)
+
             Text("ProxyBridge")
-                .font(.system(size: 28, weight: .bold))
-                .foregroundColor(.accentColor)
+                .font(.system(size: 20, weight: .semibold))
+                .padding(.top, DS.Space.m)
+            Text(verbatim: "版本 \(appVersion)")
+                .font(DS.Font.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
 
-            Text(verbatim: "Version \(appVersion)")
-                .font(.system(size: 14))
-                .foregroundColor(.secondary)
-
-            Text("Universal proxy client for macOS applications")
-                .font(.system(size: 14))
-                .foregroundColor(.secondary)
+            Text("让任意应用通过 SOCKS5 或 HTTP 代理连接")
+                .font(DS.Font.body)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.bottom, 8)
+                .padding(.top, DS.Space.l)
 
-            Text("Author: Sourav Kalal / InterceptSuite")
-                .font(.system(size: 13))
-                .foregroundColor(.secondary)
-                .padding(.top, 4)
-
-            VStack(spacing: 12) {
-                HStack {
-                    Text("Website:")
-                        .foregroundColor(.secondary)
-                    Link("interceptsuite.com", destination: URL(string: "https://interceptsuite.com")!)
-                        .foregroundColor(.accentColor)
-                }
-
-                HStack {
-                    Text("GitHub:")
-                        .foregroundColor(.secondary)
-                    Link("github.com/InterceptSuite/ProxyBridge", destination: URL(string: "https://github.com/InterceptSuite/ProxyBridge")!)
-                        .foregroundColor(.accentColor)
-                }
+            HStack(spacing: DS.Space.l) {
+                Link("官网", destination: URL(string: "https://interceptsuite.com/?utm_source=proxybridge")!)
+                Link("GitHub", destination: URL(string: "https://github.com/InterceptSuite/ProxyBridge")!)
             }
-            .font(.system(size: 13))
+            .font(DS.Font.body)
+            .padding(.top, DS.Space.l)
 
-            Text("License: MIT")
-                .font(.system(size: 13))
-                .foregroundColor(.secondary)
-                .padding(.top, 8)
+            Spacer()
 
-            Button("Close") {
-                dismiss()
-            }
-            .keyboardShortcut(.defaultAction)
-            .padding(.top, 12)
+            Text("Sourav Kalal / InterceptSuite · MIT 许可证")
+                .font(DS.Font.caption)
+                .foregroundStyle(.tertiary)
+                .padding(.bottom, DS.Space.xl)
         }
-        .padding(32)
-        .frame(width: 400, height: 350)
+        .frame(width: 360, height: 340)
     }
 }

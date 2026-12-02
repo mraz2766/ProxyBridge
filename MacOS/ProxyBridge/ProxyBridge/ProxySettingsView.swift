@@ -1,8 +1,10 @@
+import Combine
 import SwiftUI
 
+// the proxy servers page
 struct ProxySettingsView: View {
     @ObservedObject var viewModel: ProxyBridgeViewModel
-    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var router = AppRouter.shared
 
     @State private var showAddProxy = false
     @State private var editingConfig: ProxyBridgeViewModel.ProxyConfig?
@@ -12,29 +14,68 @@ struct ProxySettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            headerView
-            Divider()
-            listContent
-            Divider()
-            footerButtons
+            PageHeader(title: "代理服务器", subtitle: subtitle) {
+                Button { showAddProxy = true } label: {
+                    Label("添加代理", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut("n", modifiers: .command)
+            }
+
+            if viewModel.proxyConfigs.isEmpty {
+                EmptyStateView(
+                    symbol: "server.rack",
+                    title: "还没有代理服务器",
+                    message: "添加一个 SOCKS5 或 HTTP 代理，然后在规则中选择让哪些应用通过它连接。",
+                    actionTitle: "添加代理",
+                    action: { showAddProxy = true }
+                )
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        LazyVStack(spacing: 1) {
+                            ForEach(viewModel.proxyConfigs) { config in
+                                ProxyRow(
+                                    config: config,
+                                    isDefault: viewModel.effectiveDefaultProxy?.id == config.id,
+                                    onMakeDefault: { withAnimation(DS.Motion.spring) { viewModel.setDefaultProxy(config.id) } },
+                                    onTest: { checkingConfig = config },
+                                    onEdit: { editingConfig = config },
+                                    onDelete: { confirmDelete(config) }
+                                )
+                                .transition(.opacity)
+                            }
+                        }
+                        FieldHint(text: "设为默认的代理会被“默认代理”规则使用。更换默认代理即可让这些规则整体切换。", symbol: "star")
+                            .padding(.horizontal, 8)
+                            .padding(.top, DS.Space.l)
+                    }
+                    .padding(.horizontal, DS.Space.page - 8)
+                    .padding(.bottom, DS.Space.xl)
+                }
+            }
         }
-        .frame(minWidth: 880, idealWidth: 880, maxWidth: .infinity, minHeight: 440, idealHeight: 480, maxHeight: .infinity)
-        .alert("Delete Proxy?", isPresented: Binding(
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear(perform: consumePendingAdd)
+        .onChange(of: router.pendingAdd) { _ in consumePendingAdd() }
+        .alert("删除代理“\(deletingConfig.map { $0.name.isEmpty ? $0.serverText : $0.name } ?? "")”？", isPresented: Binding(
             get: { deletingConfig != nil },
             set: { if !$0 { deletingConfig = nil } }
         )) {
-            Button("Delete", role: .destructive) {
-                if let c = deletingConfig { viewModel.removeProxyConfig(c) }
+            Button("删除", role: .destructive) {
+                if let c = deletingConfig {
+                    withAnimation(DS.Motion.standard) { viewModel.removeProxyConfig(c) }
+                }
                 deletingConfig = nil
             }
-            Button("Cancel", role: .cancel) { deletingConfig = nil }
+            Button("取消", role: .cancel) { deletingConfig = nil }
         } message: {
             if affectedRulesCount > 0 {
-                Text(verbatim: "\(affectedRulesCount) rule\(affectedRulesCount == 1 ? "" : "s") use this proxy and will be set to Direct.")
+                Text("有 \(affectedRulesCount) 条规则使用此代理，删除后这些规则将改为直连。")
             } else if deletingConfig?.id == viewModel.effectiveDefaultProxy?.id, viewModel.proxyConfigs.count > 1 {
-                Text("This is the default proxy. The next proxy in the list becomes the default.")
+                Text("这是默认代理，删除后列表中的下一个代理将成为默认代理。")
             } else {
-                Text("This proxy will be permanently removed.")
+                Text("此代理将被永久删除。")
             }
         }
         .sheet(isPresented: $showAddProxy) {
@@ -48,138 +89,105 @@ struct ProxySettingsView: View {
         }
     }
 
-    private var headerView: some View {
-        HStack {
-            Image(systemName: "network")
-                .font(.title2)
-                .foregroundColor(.accentColor)
-            Text("Proxy Settings")
-                .font(.title2)
-                .fontWeight(.semibold)
-            Spacer()
-            Button(action: { showAddProxy = true }) {
-                HStack(spacing: 4) {
-                    Image(systemName: "plus")
-                    Text("Add")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-            }
-            .buttonStyle(.borderedProminent)
-        }
-        .padding()
-        .background(Color(NSColor.controlBackgroundColor))
+    private var subtitle: String {
+        let n = viewModel.proxyConfigs.count
+        return n == 0 ? "管理 SOCKS5 与 HTTP 代理" : "共 \(n) 个 · 配置文件「\(viewModel.activeProfile)」"
     }
 
-    @ViewBuilder
-    private var listContent: some View {
-        if viewModel.proxyConfigs.isEmpty {
-            Spacer()
-            VStack(spacing: 12) {
-                Image(systemName: "network.slash")
-                    .font(.system(size: 48))
-                    .foregroundColor(.gray)
-                Text("No proxy servers configured")
-                    .font(.title3)
-                    .foregroundColor(.gray)
-                Text("Click 'Add' to configure your first proxy server")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-        } else {
-            Table(viewModel.proxyConfigs) {
-                TableColumn("Name") { config in
-                    Text(config.name.isEmpty ? "=" : config.name)
-                        .foregroundColor(config.name.isEmpty ? .secondary : .primary)
-                }
-                .width(140)
-
-                TableColumn("Default") { config in
-                    // the proxy that rules set to "Default" use. clicking another one moves it
-                    let isDefault = viewModel.effectiveDefaultProxy?.id == config.id
-                    Button(action: { viewModel.setDefaultProxy(config.id) }) {
-                        Image(systemName: isDefault ? "star.fill" : "star")
-                            .foregroundColor(isDefault ? .yellow : .secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .help(isDefault ? "This is the default proxy" : "Make this the default proxy")
-                }
-                .width(54)
-
-                TableColumn("Type") { config in
-                    Text(config.type.uppercased())
-                        .foregroundColor(typeColor(config.type))
-                        .fontWeight(.semibold)
-                }
-                .width(70)
-
-                TableColumn("Server") { config in
-                    // build the string first, interpolating an Int into a Text
-                    // literal would add a locale grouping separator (1,080)
-                    Text(verbatim: "\(config.host):\(String(config.port))")
-                        .fontDesign(.monospaced)
-                }
-                .width(min: 180, ideal: 220, max: .infinity)
-
-                TableColumn("Auth") { config in
-                    if config.username != nil {
-                        Image(systemName: "lock.fill").foregroundColor(.secondary)
-                    } else {
-                        Text("-").foregroundColor(.secondary)
-                    }
-                }
-                .width(40)
-
-                TableColumn("Test") { config in
-                    Button(action: { checkingConfig = config }) {
-                        Label("Test", systemImage: "bolt.horizontal")
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .width(min: 60, ideal: 80)
-
-                TableColumn("") { config in
-                    HStack(spacing: 12) {
-                        Button(action: { editingConfig = config }) {
-                            Image(systemName: "pencil")
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundColor(.blue)
-                        .help("Edit")
-
-                        Button(action: { confirmDelete(config) }) {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundColor(.red)
-                        .help("Delete")
-                    }
-                }
-                .width(60)
-            }
-            .padding()
+    private func consumePendingAdd() {
+        if router.pendingAdd == .proxies {
+            router.pendingAdd = nil
+            showAddProxy = true
         }
-    }
-
-    private var footerButtons: some View {
-        HStack {
-            Spacer()
-            Button("Done") { dismiss() }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-        }
-        .padding()
-        .background(Color(NSColor.controlBackgroundColor))
     }
 
     private func confirmDelete(_ config: ProxyBridgeViewModel.ProxyConfig) {
         affectedRulesCount = viewModel.rulesUsingProxy(id: config.id)
         deletingConfig = config
     }
+}
 
-    private func typeColor(_ type: String) -> Color {
-        type.lowercased() == "socks5" ? .cyan : .orange
+private struct ProxyRow: View {
+    let config: ProxyBridgeViewModel.ProxyConfig
+    let isDefault: Bool
+    let onMakeDefault: () -> Void
+    let onTest: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: DS.Space.m) {
+            ZStack {
+                RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
+                    .fill(DS.Palette.subtleFill)
+                Image(systemName: config.type.lowercased() == "socks5" ? "point.3.connected.trianglepath.dotted" : "globe")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 32, height: 32)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(config.name.isEmpty ? config.serverText : config.name)
+                        .font(DS.Font.rowTitle)
+                        .lineLimit(1)
+                    if isDefault {
+                        Chip(text: "默认", tint: .accentColor)
+                            .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(config.typeLabel)
+                    if !config.name.isEmpty {
+                        Text("·")
+                        Text(config.serverText).font(.system(size: 11, design: .monospaced))
+                    }
+                    if config.username != nil {
+                        Text("·")
+                        Label("需认证", systemImage: "lock").labelStyle(.titleAndIcon)
+                    }
+                    if !config.sendDomain {
+                        Text("·")
+                        Text("发送 IP")
+                    }
+                }
+                .font(DS.Font.caption)
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 2) {
+                Button(action: onTest) {
+                    Label("测试", systemImage: "bolt.horizontal")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.trailing, 4)
+
+                IconButton(symbol: isDefault ? "star.fill" : "star",
+                           help: isDefault ? "当前默认代理" : "设为默认代理",
+                           tint: .yellow,
+                           active: isDefault,
+                           action: onMakeDefault)
+                IconButton(symbol: "pencil", help: "编辑", tint: .accentColor, action: onEdit)
+                IconButton(symbol: "trash", help: "删除", tint: DS.Palette.danger, action: onDelete)
+            }
+            .opacity(hovering || isDefault ? 1 : 0.55)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 9)
+        .hoverRow()
+        .onHover { h in withAnimation(DS.Motion.quick) { hovering = h } }
+        .onTapGesture(count: 2, perform: onEdit)
+        .contextMenu {
+            Button("测试连接", action: onTest)
+            Button("编辑…", action: onEdit)
+            Button("设为默认代理", action: onMakeDefault).disabled(isDefault)
+            Divider()
+            Button("删除", role: .destructive, action: onDelete)
+        }
     }
 }
 
@@ -197,90 +205,71 @@ struct ProxyConfigEditorView: View {
     @State private var sendDomain = true
     @State private var validationError = ""
 
-    private let proxyTypes = ["http", "socks5"]
     private var isSaveDisabled: Bool {
         proxyHost.isEmpty || proxyPort.isEmpty || !validationError.isEmpty
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Image(systemName: "network")
-                    .font(.title2)
-                    .foregroundColor(.accentColor)
-                Text(existing == nil ? "Add Proxy" : "Edit Proxy")
-                    .font(.title2)
-                    .fontWeight(.semibold)
-                Spacer()
-            }
-            .padding()
-            .background(Color(NSColor.controlBackgroundColor))
-
-            Divider()
-
+        SheetScaffold(title: existing == nil ? "添加代理" : "编辑代理",
+                      subtitle: "填写代理服务器的地址与认证信息。",
+                      width: 500) {
             Form {
                 Section {
-                    formTextField(label: "Name", placeholder: "Optional, e.g. Home SOCKS", text: $configName)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack { Text("Proxy Type").fontWeight(.medium); Text("*").foregroundColor(.red) }
-                        Picker("Select proxy type", selection: $proxyType) {
-                            ForEach(proxyTypes, id: \.self) { type in
-                                Text(type.uppercased()).tag(type)
-                            }
-                        }
-                        .pickerStyle(.menu)
+                    TextField("名称", text: $configName, prompt: Text("可选，例如：家里的 SOCKS"))
+                    Picker("类型", selection: $proxyType) {
+                        Text("SOCKS5").tag("socks5")
+                        Text("HTTP").tag("http")
                     }
-                    .padding(.vertical, 8)
+                    .pickerStyle(.segmented)
+                }
 
-                    formTextField(label: "Proxy IP/Domain", placeholder: "127.0.0.1 or proxy.example.com", text: $proxyHost, required: true)
+                Section {
+                    TextField("地址", text: $proxyHost, prompt: Text("127.0.0.1 或 proxy.example.com"))
+                        .font(DS.Font.mono)
                         .onChange(of: proxyHost) { _ in validateInputs() }
-                    formTextField(label: "Proxy Port", placeholder: "1080", text: $proxyPort, required: true)
+                    TextField("端口", text: $proxyPort, prompt: Text("1080"))
+                        .font(DS.Font.mono)
                         .onChange(of: proxyPort) { _ in validateInputs() }
-                    formTextField(label: "Username", placeholder: "Leave empty if no auth", text: $username)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Password").fontWeight(.medium)
-                        SecureField("Leave empty if no auth", text: $password)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                    .padding(.vertical, 8)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle("Let proxy resolve DNS (send hostname)", isOn: $sendDomain)
-                        Text("On: the proxy gets the host name the app looked up. Off: it gets the IP address. Turn it off for a proxy that can't resolve the names your Mac can.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Text("Host names are only sent when Enable DNS is on in the Proxy menu.")
-                            .font(.caption)
-                            .foregroundColor(viewModel.isDNSEnabled ? .secondary : .orange)
-                    }
-                    .padding(.vertical, 8)
-
+                } header: {
+                    Text("服务器")
+                } footer: {
                     if !validationError.isEmpty {
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red)
-                            Text(validationError).font(.caption).foregroundColor(.red)
+                        FieldHint(text: validationError, symbol: "exclamationmark.circle.fill", tint: DS.Palette.danger)
+                            .transition(.opacity)
+                    }
+                }
+
+                Section {
+                    TextField("用户名", text: $username, prompt: Text("无需认证时留空"))
+                    SecureField("密码", text: $password, prompt: Text("无需认证时留空"))
+                } header: {
+                    Text("认证")
+                }
+
+                Section {
+                    Toggle("由代理解析域名（发送主机名）", isOn: $sendDomain)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        FieldHint(text: "开启：代理收到应用查询的主机名；关闭：代理收到 IP 地址。代理无法解析本机能解析的域名时请关闭。")
+                        if !viewModel.isDNSEnabled {
+                            FieldHint(text: "DNS 已关闭，主机名不会被发送。可在设置中开启 DNS。",
+                                      symbol: "exclamationmark.triangle.fill", tint: DS.Palette.warn)
                         }
-                        .padding(.top, 4)
                     }
                 }
             }
             .formStyle(.grouped)
-
-            Divider()
-
-            HStack(spacing: 12) {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save(); dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(isSaveDisabled)
-            }
-            .padding()
-            .background(Color(NSColor.controlBackgroundColor))
+            .scrollContentBackground(.hidden)
+            .frame(height: 460)
+            .animation(DS.Motion.quick, value: validationError)
+        } footer: {
+            Spacer()
+            Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(existing == nil ? "添加" : "保存") { save(); dismiss() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(isSaveDisabled)
         }
-        .frame(width: 500, height: 610)
         .onAppear {
             if let e = existing {
                 configName = e.name
@@ -295,18 +284,6 @@ struct ProxyConfigEditorView: View {
         }
     }
 
-    @ViewBuilder
-    private func formTextField(label: String, placeholder: String, text: Binding<String>, required: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(label).fontWeight(.medium)
-                if required { Text("*").foregroundColor(.red) }
-            }
-            TextField(placeholder, text: text).textFieldStyle(.roundedBorder)
-        }
-        .padding(.vertical, 8)
-    }
-
     private func validateInputs() {
         if !proxyHost.isEmpty {
             let validCharsIPv6 = CharacterSet(charactersIn: "0123456789abcdefABCDEF:")
@@ -316,18 +293,18 @@ struct ProxyConfigEditorView: View {
             let domainPattern = "^([a-zA-Z0-9]([a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?\\.)*[a-zA-Z0-9]([a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?$"
             let isDomain = NSPredicate(format: "SELF MATCHES %@", domainPattern).evaluate(with: proxyHost) || proxyHost == "localhost"
             if !isIPv4 && !isIPv6 && !isDomain {
-                validationError = "Invalid proxy IP/domain"
+                validationError = "代理地址不是有效的 IP 或域名"
                 return
             }
         }
         if !proxyPort.isEmpty {
             if let port = Int(proxyPort) {
                 if port < 1 || port > 65535 {
-                    validationError = "Port must be between 1 and 65535"
+                    validationError = "端口必须在 1 到 65535 之间"
                     return
                 }
             } else {
-                validationError = "Port must be a valid number"
+                validationError = "端口必须是数字"
                 return
             }
         }

@@ -5,114 +5,73 @@ struct UpdateNotificationView: View {
     @Environment(\.dismiss) private var dismiss
     let versionInfo: VersionInfo
     @StateObject private var viewModel: UpdateNotificationViewModel
-    
+
     init(versionInfo: VersionInfo) {
         self.versionInfo = versionInfo
         _viewModel = StateObject(wrappedValue: UpdateNotificationViewModel(versionInfo: versionInfo))
     }
-    
-    var body: some View {
-        VStack(spacing: 20) {
-            // Icon and Title
-            VStack(spacing: 12) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 50))
-                    .foregroundColor(.blue)
-                
-                Text("Update Available")
-                    .font(.title2)
-                    .fontWeight(.bold)
-            }
-            
-            Divider()
-            
-            // Version Information
-            VStack(spacing: 10) {
-                HStack {
-                    Text("Current Version:")
-                        .fontWeight(.medium)
-                    Spacer()
-                    Text(versionInfo.currentVersion)
-                        .foregroundColor(.secondary)
-                }
-                
-                HStack {
-                    Text("New Version:")
-                        .fontWeight(.medium)
-                    Spacer()
-                    Text(versionInfo.latestVersion)
-                        .foregroundColor(.green)
-                        .fontWeight(.semibold)
-                }
-            }
-            .padding(.horizontal)
-            
-            Text("A new version of ProxyBridge is available!")
-                .multilineTextAlignment(.center)
-                .foregroundColor(.secondary)
 
-            if let notes = versionInfo.releaseNotesUrl, let url = URL(string: notes) {
-                Link(destination: url) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.text")
-                        Text("View Release Notes")
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Space.l) {
+            HStack(spacing: DS.Space.m) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("ProxyBridge 有新版本")
+                        .font(.system(size: 15, weight: .semibold))
+                    if let notes = versionInfo.releaseNotesUrl, let url = URL(string: notes) {
+                        Link("查看更新说明", destination: url).font(DS.Font.caption)
                     }
                 }
             }
-            
-            // Download Progress
+
+            VersionRows(current: versionInfo.currentVersion, latest: versionInfo.latestVersion, latestTint: .accentColor)
+
             if viewModel.isDownloading {
-                VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: viewModel.downloadProgress, total: 1.0)
                         .progressViewStyle(.linear)
                     Text(viewModel.downloadStatus)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                        .font(DS.Font.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal)
+                .transition(.opacity)
             }
-            
-            // Error Message
+
             if viewModel.hasError {
-                Text(viewModel.errorMessage)
-                    .foregroundColor(.red)
-                    .font(.caption)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
+                FieldHint(text: viewModel.errorMessage, symbol: "exclamationmark.circle.fill", tint: DS.Palette.danger)
             }
-            
-            Spacer()
-            
-            // Action Buttons
-            if !viewModel.isDownloading {
-                HStack(spacing: 12) {
-                    Button("Don't Ask Again") {
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: DS.Space.s) {
+                if !viewModel.isDownloading {
+                    Button("不再提示") {
                         viewModel.dontAskAgain()
                         dismiss()
                     }
-                    
-                    Button("Later") {
-                        dismiss()
+                    .buttonStyle(.link)
+                    Spacer()
+                    Button("稍后") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Button("立即更新") {
+                        Task { await viewModel.downloadAndInstall() }
                     }
-                    .keyboardShortcut(.cancelAction)
-                    
-                    Button("Update Now") {
-                        Task {
-                            await viewModel.downloadAndInstall()
-                        }
-                    }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .controlSize(.large)
+                } else {
+                    Spacer()
+                    Button("取消") { dismiss() }
+                        .disabled(true)
                 }
-            } else {
-                Button("Cancel") {
-                    dismiss()
-                }
-                .disabled(true)
             }
         }
-        .padding()
-        .frame(width: 450, height: 350)
+        .padding(.horizontal, DS.Space.xl)
+        .padding(.top, 40)
+        .padding(.bottom, DS.Space.xl)
+        .frame(width: 420, height: 340)
+        .animation(DS.Motion.standard, value: viewModel.isDownloading)
     }
 }
 
@@ -123,28 +82,28 @@ class UpdateNotificationViewModel: ObservableObject {
     @Published var downloadProgress: Double = 0
     @Published var isDownloading = false
     @Published var hasError = false
-    
+
     private let updateService = UpdateService()
     private let versionInfo: VersionInfo
-    
+
     init(versionInfo: VersionInfo) {
         self.versionInfo = versionInfo
     }
-    
+
     func downloadAndInstall() async {
         guard let downloadUrl = versionInfo.downloadUrl,
               let fileName = versionInfo.fileName else {
             hasError = true
-            errorMessage = "Download URL not available"
+            errorMessage = "下载地址不可用"
             return
         }
-        
+
         isDownloading = true
         downloadProgress = 0
-        downloadStatus = "Starting download..."
+        downloadStatus = "正在开始下载…"
         hasError = false
         errorMessage = ""
-        
+
         do {
             let installerPath = try await updateService.downloadUpdate(
                 from: downloadUrl,
@@ -152,22 +111,22 @@ class UpdateNotificationViewModel: ObservableObject {
             ) { progress in
                 Task { @MainActor in
                     self.downloadProgress = progress
-                    self.downloadStatus = String(format: "Downloading... %.0f%%", progress * 100)
+                    self.downloadStatus = String(format: "正在下载… %.0f%%", progress * 100)
                 }
             }
-            
-            downloadStatus = "Download complete. Starting installer..."
+
+            downloadStatus = "下载完成，正在启动安装程序…"
             try await Task.sleep(nanoseconds: 1_000_000_000)
-            
+
             updateService.installUpdateAndQuit(installerPath: installerPath)
         } catch {
             hasError = true
-            errorMessage = "Error downloading update: \(error.localizedDescription)"
-            downloadStatus = "Download failed"
+            errorMessage = "下载更新出错：\(error.localizedDescription)"
+            downloadStatus = "下载失败"
             isDownloading = false
         }
     }
-    
+
     func dontAskAgain() {
         UserDefaults.standard.set(false, forKey: "checkForUpdatesOnStartup")
     }

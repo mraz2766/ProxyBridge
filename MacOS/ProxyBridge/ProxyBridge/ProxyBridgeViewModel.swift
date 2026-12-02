@@ -23,7 +23,7 @@ class ProxyBridgeViewModel: NSObject, ObservableObject {
     private var tunnelFailureObserver: NSObjectProtocol?
     private var tunnelRepairTried = false
     
-    var tunnelSession: NETunnelProviderSession?
+    @Published var tunnelSession: NETunnelProviderSession?
     private var logTimer: Timer?
     @Published private(set) var proxyConfigs: [ProxyConfig] = []
     @Published private(set) var profiles: [String] = []

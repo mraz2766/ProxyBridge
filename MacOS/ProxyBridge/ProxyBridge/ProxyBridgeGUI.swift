@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import ServiceManagement
+import Combine
 
 // launch-at-login. the desired state lives in the "runAtStartup" working key so
 // it can be part of a profile, and applyToSystem keeps the real login item in sync
@@ -39,40 +40,64 @@ struct ProxyBridgeGUIApp: App {
                 .background(WindowAccessor())
                 .onAppear {
                     AppDelegate.viewModel = viewModel
+                    AppDelegate.shared?.observeStatus(of: viewModel)
                     checkForUpdatesOnStartup()
                 }
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 1040, height: 680)
         .commands {
             CommandGroup(replacing: .newItem) { }
-            
-            CommandMenu("Proxy") {
-                Button("Proxy Settings...") {
-                    openProxySettingsWindow()
+
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { AppRouter.shared.show(.settings) }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
+
+            CommandGroup(before: .sidebar) {
+                ForEach(AppPage.allCases.filter { $0 != .settings }) { page in
+                    if let key = page.shortcut {
+                        Button(page.title) { AppRouter.shared.show(page) }
+                            .keyboardShortcut(key, modifiers: .command)
+                    }
                 }
-                .keyboardShortcut(",", modifiers: .command)
-                
-                Button("Proxy Rules...") {
-                    openProxyRulesWindow()
+                Divider()
+            }
+
+            CommandMenu("代理") {
+                Button(viewModel.status == .stopped ? "启动代理" : "停止代理") {
+                    if viewModel.status == .stopped { viewModel.startProxy() } else { viewModel.stopProxy() }
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("添加代理服务器…") {
+                    AppRouter.shared.pendingAdd = .proxies
+                    AppRouter.shared.show(.proxies)
+                }
+                Button("新建规则…") {
+                    AppRouter.shared.pendingAdd = .rules
+                    AppRouter.shared.show(.rules)
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                
+
                 Divider()
-                
-                Toggle("Enable Traffic Logging", isOn: Binding(
+
+                Toggle("流量日志", isOn: Binding(
                     get: { viewModel.isTrafficLoggingEnabled },
                     set: { _ in viewModel.toggleTrafficLogging() }
                 ))
 
                 // saved in the profile. off: ProxyBridge does not use the system DNS proxy, so another
                 // tool can use it, and host name rules and send hostname stop working
-                Toggle("Enable DNS", isOn: Binding(
+                Toggle("DNS 代理", isOn: Binding(
                     get: { viewModel.isDNSEnabled },
                     set: { _ in viewModel.toggleDNS() }
                 ))
             }
 
-            CommandMenu("Profile") {
+            CommandMenu("配置文件") {
                 ForEach(viewModel.profiles, id: \.self) { name in
                     Button(action: { viewModel.switchProfile(to: name) }) {
                         // checkmark marks the active profile
@@ -86,154 +111,72 @@ struct ProxyBridgeGUIApp: App {
 
                 Divider()
 
-                Button("New Profile...") {
-                    promptProfileName(title: "New Profile", message: "Enter a name for the new profile.") {
-                        viewModel.createProfile($0)
-                    }
+                Button("新建配置文件…") {
+                    AppDelegate.bringMainWindowForward()
+                    AppRouter.shared.profilePrompt = .create
                 }
 
-                Button("Rename \"\(viewModel.activeProfile)\"...") {
-                    promptProfileName(title: "Rename Profile", message: "Enter a new name.", defaultText: viewModel.activeProfile) {
-                        viewModel.renameProfile(viewModel.activeProfile, to: $0)
-                    }
+                Button("重命名“\(viewModel.activeProfile)”…") {
+                    AppDelegate.bringMainWindowForward()
+                    AppRouter.shared.profilePrompt = .rename(viewModel.activeProfile)
                 }
 
-                Button("Delete \"\(viewModel.activeProfile)\"") {
-                    viewModel.deleteProfile(viewModel.activeProfile)
+                Button("删除“\(viewModel.activeProfile)”…") {
+                    ProfileActions.confirmDelete(viewModel.activeProfile, viewModel: viewModel)
                 }
                 .disabled(viewModel.profiles.count <= 1)
 
                 Divider()
 
-                Button("Export \"\(viewModel.activeProfile)\"...") {
-                    exportActiveProfile()
+                Button("导出“\(viewModel.activeProfile)”…") {
+                    ProfileActions.export(viewModel.activeProfile, viewModel: viewModel)
                 }
 
-                Button("Import Profile...") {
-                    importProfileFromFile()
+                Button("导入配置文件…") {
+                    ProfileActions.importFromFile(viewModel: viewModel)
                 }
-            }
-
-            CommandMenu("Settings") {
-                Toggle("Close to Menu Bar", isOn: $closeToMenuBar)
-                Toggle("Run at Startup", isOn: Binding(
-                    get: { LoginItem.isEnabled },
-                    set: { LoginItem.setEnabled($0) }
-                ))
             }
 
             CommandGroup(replacing: .help) {
-                Button("Documentation") {
+                Button("使用文档") {
                     if let url = URL(string: "https://interceptsuite.com/docs/proxybridge/") {
                         NSWorkspace.shared.open(url)
                     }
                 }
 
-                Button("Check for Updates...") {
+                Button("检查更新…") {
                     openUpdateCheckWindow()
                 }
 
                 Divider()
 
-                Button("About ProxyBridge") {
+                Button("关于 ProxyBridge") {
                     openAboutWindow()
                 }
             }
+
+            CommandGroup(replacing: .appInfo) {
+                Button("关于 ProxyBridge") { openAboutWindow() }
+            }
         }
-        
-        Window("Proxy Settings", id: "proxy-settings") {
-            ProxySettingsView(viewModel: viewModel)
-        }
-        .windowResizability(.contentSize)
-        .defaultPosition(.center)
-        
-        Window("Proxy Rules", id: "proxy-rules") {
-            ProxyRulesView(viewModel: viewModel)
-        }
-        .defaultPosition(.center)
-        
-        Window("About ProxyBridge", id: "about") {
-            AboutView()
-        }
-        .windowResizability(.contentSize)
-        .defaultPosition(.center)
-        
-        Window("Check for Updates", id: "update-check") {
-            UpdateCheckView()
-        }
-        .windowResizability(.contentSize)
-        .defaultPosition(.center)
     }
-    
-    private func openProxySettingsWindow() {
-        NSApp.sendAction(#selector(AppDelegate.openProxySettings), to: nil, from: nil)
-    }
-    
-    private func openProxyRulesWindow() {
-        NSApp.sendAction(#selector(AppDelegate.openProxyRules), to: nil, from: nil)
-    }
-    
+
     private func openAboutWindow() {
         NSApp.sendAction(#selector(AppDelegate.openAbout), to: nil, from: nil)
     }
-    
+
     private func openUpdateCheckWindow() {
         NSApp.sendAction(#selector(AppDelegate.openUpdateCheck), to: nil, from: nil)
     }
 
-    private func exportActiveProfile() {
-        let name = viewModel.activeProfile
-        guard let data = viewModel.exportProfileData(name) else { return }
-        let panel = NSSavePanel()
-        panel.title = "Export Profile"
-        panel.nameFieldStringValue = "\(name).pbprofile"
-        if let type = UTType(filenameExtension: "pbprofile") {
-            panel.allowedContentTypes = [type]
-        }
-        if panel.runModal() == .OK, let url = panel.url {
-            try? data.write(to: url)
-        }
-    }
-
-    private func importProfileFromFile() {
-        let panel = NSOpenPanel()
-        panel.title = "Import Profile"
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        var types: [UTType] = [.json]
-        if let pb = UTType(filenameExtension: "pbprofile") { types.insert(pb, at: 0) }
-        panel.allowedContentTypes = types
-        if panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) {
-            viewModel.importProfile(from: data)
-        }
-    }
-
-    // small AppKit text prompt, SwiftUI has no clean text-input alert on macOS
-    private func promptProfileName(title: String, message: String, defaultText: String = "", onSubmit: @escaping (String) -> Void) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "Cancel")
-
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = defaultText
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-
-        if alert.runModal() == .alertFirstButtonReturn {
-            onSubmit(field.stringValue)
-        }
-    }
-
     private func checkForUpdatesOnStartup() {
         let shouldCheck = UserDefaults.standard.object(forKey: "checkForUpdatesOnStartup") as? Bool ?? true
-        
+
         if shouldCheck {
             Task {
                 let updateService = UpdateService()
                 let versionInfo = await updateService.checkForUpdates()
-                
+
                 if versionInfo.isUpdateAvailable {
                     await MainActor.run {
                         AppDelegate.pendingUpdateInfo = versionInfo
@@ -254,11 +197,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static var startHidden = false
 
     private var statusItem: NSStatusItem?
+    private var statusMenuItem: NSMenuItem?
+    private var toggleMenuItem: NSMenuItem?
+    private var statusCancellable: AnyCancellable?
 
     private var closeToMenuBar: Bool { UserDefaults.standard.bool(forKey: "closeToMenuBar") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
+        AppearanceMode.current.apply()
         setupStatusItem()
         // keep the real login item in sync with the active profile's setting
         LoginItem.applyToSystem(LoginItem.isEnabled)
@@ -298,22 +245,53 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
+    static func bringMainWindowForward() {
+        NSApp.setActivationPolicy(.regular)
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "network", accessibilityDescription: "ProxyBridge")
 
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Open ProxyBridge", action: #selector(showMainWindow), keyEquivalent: ""))
+        let status = NSMenuItem(title: "代理未运行", action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(status)
+        let toggle = NSMenuItem(title: "启动代理", action: #selector(toggleProxy), keyEquivalent: "")
+        menu.addItem(toggle)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit ProxyBridge", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "打开 ProxyBridge", action: #selector(showMainWindow), keyEquivalent: ""))
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "退出 ProxyBridge", action: #selector(quitApp), keyEquivalent: "q"))
         item.menu = menu
         statusItem = item
+        statusMenuItem = status
+        toggleMenuItem = toggle
+    }
+
+    // keeps the menu bar item's first two lines in step with the proxy state
+    func observeStatus(of viewModel: ProxyBridgeViewModel) {
+        guard statusCancellable == nil else { return }
+        statusCancellable = viewModel.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak viewModel] _ in
+                guard let self, let viewModel else { return }
+                let status = viewModel.status
+                self.statusMenuItem?.title = status.title
+                self.toggleMenuItem?.title = status == .stopped ? "启动代理" : "停止代理"
+                self.statusItem?.button?.appearsDisabled = status == .stopped
+            }
+    }
+
+    @objc private func toggleProxy() {
+        guard let vm = AppDelegate.viewModel else { return }
+        if vm.status == .stopped { vm.startProxy() } else { vm.stopProxy() }
     }
 
     @objc private func showMainWindow() {
-        NSApp.setActivationPolicy(.regular)
-        AppDelegate.mainWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        AppDelegate.bringMainWindowForward()
     }
 
     @objc private func quitApp() {
@@ -331,40 +309,37 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         return .terminateLater
     }
-    
+
+    // kept for the old menu actions: the proxy and rule windows are pages of the main window now
     @objc func openProxySettings() {
-        openWindow(title: "Proxy Settings", size: NSSize(width: 600, height: 500)) {
-            ProxySettingsView(viewModel: AppDelegate.viewModel!)
-        }
+        AppRouter.shared.show(.proxies)
     }
-    
+
     @objc func openProxyRules() {
-        openWindow(title: "Proxy Rules", size: NSSize(width: 1200, height: 600), resizable: true) {
-            ProxyRulesView(viewModel: AppDelegate.viewModel!)
-        }
+        AppRouter.shared.show(.rules)
     }
-    
+
     @objc func openAbout() {
-        openWindow(title: "About ProxyBridge", size: NSSize(width: 400, height: 350)) {
+        openWindow(title: "关于 ProxyBridge", size: NSSize(width: 360, height: 340)) {
             AboutView()
         }
     }
-    
+
     @objc func openUpdateCheck() {
-        openWindow(title: "Check for Updates", size: NSSize(width: 450, height: 300)) {
+        openWindow(title: "检查更新", size: NSSize(width: 420, height: 320)) {
             UpdateCheckView()
         }
     }
-    
+
     @objc func showUpdateNotification(_ sender: Any?) {
         if let versionInfo = AppDelegate.pendingUpdateInfo {
-            openWindow(title: "Update Available", size: NSSize(width: 450, height: 350)) {
+            openWindow(title: "发现新版本", size: NSSize(width: 420, height: 340)) {
                 UpdateNotificationView(versionInfo: versionInfo)
             }
             AppDelegate.pendingUpdateInfo = nil
         }
     }
-    
+
     private func openWindow<Content: View>(
         title: String,
         size: NSSize,
@@ -377,8 +352,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let controller = NSHostingController(rootView: content())
             let window = NSWindow(contentViewController: controller)
             window.title = title
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
             window.setContentSize(size)
-            window.styleMask = resizable ? [.titled, .closable, .resizable] : [.titled, .closable]
+            var mask: NSWindow.StyleMask = [.titled, .closable, .fullSizeContentView]
+            if resizable { mask.insert(.resizable) }
+            window.styleMask = mask
+            window.isMovableByWindowBackground = true
             window.center()
             window.makeKeyAndOrderFront(nil)
         }
@@ -404,4 +384,3 @@ struct WindowAccessor: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
-

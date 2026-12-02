@@ -1,114 +1,109 @@
 import SwiftUI
 import Combine
 
+// current vs latest version, two rows
+struct VersionRows: View {
+    let current: String
+    let latest: String
+    var latestTint: Color = .secondary
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row("当前版本", current, .secondary)
+            Divider().opacity(0.6)
+            row("最新版本", latest, latestTint)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: DS.Radius.container, style: .continuous)
+                .fill(DS.Palette.subtleFill)
+        )
+    }
+
+    private func row(_ title: String, _ value: String, _ tint: Color) -> some View {
+        HStack {
+            Text(title).font(DS.Font.body)
+            Spacer()
+            Text(value.isEmpty ? "—" : value)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundStyle(tint)
+        }
+        .padding(.horizontal, DS.Space.m)
+        .padding(.vertical, 10)
+    }
+}
+
 struct UpdateCheckView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel = UpdateCheckViewModel()
-    
-    var body: some View {
-        VStack(spacing: 20) {
-            // Header
-            Text("Check for Updates")
-                .font(.title2)
-                .fontWeight(.semibold)
-            
-            Divider()
-            
-            // Version Info
-            VStack(spacing: 12) {
-                HStack {
-                    Text("Current Version:")
-                        .fontWeight(.medium)
-                    Spacer()
-                    Text(viewModel.currentVersion)
-                        .foregroundColor(.secondary)
-                }
-                
-                HStack {
-                    Text("Latest Version:")
-                        .fontWeight(.medium)
-                    Spacer()
-                    Text(viewModel.latestVersion)
-                        .foregroundColor(viewModel.latestVersionColor)
-                }
-            }
-            .padding(.horizontal)
-            
-            // Status Message
-            if !viewModel.statusMessage.isEmpty {
-                HStack {
-                    Image(systemName: viewModel.isUpdateAvailable ? "arrow.down.circle.fill" : "checkmark.circle.fill")
-                        .foregroundColor(viewModel.statusColor)
-                    Text(viewModel.statusMessage)
-                        .foregroundColor(viewModel.statusColor)
-                        .fontWeight(.medium)
-                }
-                .padding(.horizontal)
-            }
 
-            if let notes = viewModel.releaseNotesUrl, let url = URL(string: notes) {
-                Link(destination: url) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.text")
-                        Text("View Release Notes")
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Space.l) {
+            HStack(spacing: DS.Space.m) {
+                Group {
+                    if viewModel.isChecking {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: viewModel.hasError ? "exclamationmark.triangle.fill"
+                              : (viewModel.isUpdateAvailable ? "arrow.down.circle.fill" : "checkmark.circle.fill"))
+                            .font(.system(size: 22))
+                            .foregroundStyle(viewModel.statusColor)
+                    }
+                }
+                .frame(width: 28, height: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(viewModel.isChecking ? "正在检查更新…" : viewModel.statusMessage)
+                        .font(.system(size: 15, weight: .semibold))
+                    if viewModel.hasError {
+                        Text(viewModel.errorMessage)
+                            .font(DS.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    } else if let notes = viewModel.releaseNotesUrl, let url = URL(string: notes) {
+                        Link("查看更新说明", destination: url).font(DS.Font.caption)
                     }
                 }
             }
-            
-            // Error Message
-            if viewModel.hasError {
-                Text(viewModel.errorMessage)
-                    .foregroundColor(.red)
-                    .font(.caption)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-            }
-            
-            // Progress
-            if viewModel.isChecking {
-                ProgressView("Checking for updates...")
-                    .padding()
-            } else if viewModel.isDownloading {
-                VStack(spacing: 8) {
+            .animation(DS.Motion.standard, value: viewModel.isChecking)
+
+            VersionRows(current: viewModel.currentVersion, latest: viewModel.latestVersion, latestTint: viewModel.latestVersionColor)
+
+            if viewModel.isDownloading {
+                VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: viewModel.downloadProgress, total: 1.0)
                         .progressViewStyle(.linear)
                     Text(viewModel.downloadStatus)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                        .font(DS.Font.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal)
+                .transition(.opacity)
             }
-            
-            Spacer()
-            
-            // Buttons
-            HStack(spacing: 12) {
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: DS.Space.s) {
+                Spacer()
+                Button(viewModel.isDownloading ? "取消" : "关闭") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(viewModel.isDownloading)
+                if !viewModel.isChecking && !viewModel.isDownloading && !viewModel.isUpdateAvailable {
+                    Button("重新检查") {
+                        Task { await viewModel.checkForUpdates() }
+                    }
+                }
                 if viewModel.isUpdateAvailable && !viewModel.isDownloading {
-                    Button("Download Now") {
-                        Task {
-                            await viewModel.downloadAndInstall()
-                        }
+                    Button("立即下载") {
+                        Task { await viewModel.downloadAndInstall() }
                     }
-                    .controlSize(.large)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
                 }
-                
-                if !viewModel.isChecking && !viewModel.isDownloading {
-                    Button("Check Again") {
-                        Task {
-                            await viewModel.checkForUpdates()
-                        }
-                    }
-                }
-                
-                Button(viewModel.isDownloading ? "Cancel" : "Close") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(viewModel.isDownloading)
             }
         }
-        .padding()
-        .frame(width: 450, height: 300)
+        .padding(.horizontal, DS.Space.xl)
+        .padding(.top, 40)
+        .padding(.bottom, DS.Space.xl)
+        .frame(width: 420, height: 320)
+        .animation(DS.Motion.standard, value: viewModel.isDownloading)
         .task {
             await viewModel.checkForUpdates()
         }
@@ -133,55 +128,55 @@ class UpdateCheckViewModel: ObservableObject {
 
     private let updateService = UpdateService()
     private var versionInfo: VersionInfo?
-    
+
     func checkForUpdates() async {
         isChecking = true
         hasError = false
         statusMessage = ""
         errorMessage = ""
-        
+
         let info = await updateService.checkForUpdates()
         versionInfo = info
-        
+
         currentVersion = info.currentVersion
         latestVersion = info.latestVersion
         isUpdateAvailable = info.isUpdateAvailable
         releaseNotesUrl = info.isUpdateAvailable ? info.releaseNotesUrl : nil
-        
+
         if let error = info.error {
             hasError = true
             errorMessage = error
-            statusMessage = "Unable to check for updates"
-            statusColor = .red
-            latestVersionColor = .red
+            statusMessage = "无法检查更新"
+            statusColor = DS.Palette.danger
+            latestVersionColor = .secondary
         } else if info.isUpdateAvailable {
-            statusMessage = "New version available!"
-            statusColor = .green
-            latestVersionColor = .green
+            statusMessage = "有新版本可用"
+            statusColor = .accentColor
+            latestVersionColor = .accentColor
         } else {
-            statusMessage = "You have the latest version"
-            statusColor = .green
-            latestVersionColor = .blue
+            statusMessage = "已是最新版本"
+            statusColor = DS.Palette.ok
+            latestVersionColor = .secondary
         }
-        
+
         isChecking = false
     }
-    
+
     func downloadAndInstall() async {
         guard let info = versionInfo,
               let downloadUrl = info.downloadUrl,
               let fileName = info.fileName else {
-            errorMessage = "Download URL not available"
+            errorMessage = "下载地址不可用"
             hasError = true
             return
         }
-        
+
         isDownloading = true
         downloadProgress = 0
-        downloadStatus = "Starting download..."
+        downloadStatus = "正在开始下载…"
         hasError = false
         errorMessage = ""
-        
+
         do {
             let installerPath = try await updateService.downloadUpdate(
                 from: downloadUrl,
@@ -189,18 +184,18 @@ class UpdateCheckViewModel: ObservableObject {
             ) { progress in
                 Task { @MainActor in
                     self.downloadProgress = progress
-                    self.downloadStatus = String(format: "Downloading... %.0f%%", progress * 100)
+                    self.downloadStatus = String(format: "正在下载… %.0f%%", progress * 100)
                 }
             }
-            
-            downloadStatus = "Download complete. Starting installer..."
+
+            downloadStatus = "下载完成，正在启动安装程序…"
             try await Task.sleep(nanoseconds: 1_000_000_000) // 1 second delay
-            
+
             updateService.installUpdateAndQuit(installerPath: installerPath)
         } catch {
             hasError = true
-            errorMessage = "Download error: \(error.localizedDescription)"
-            downloadStatus = "Download failed"
+            errorMessage = "下载出错：\(error.localizedDescription)"
+            downloadStatus = "下载失败"
             isDownloading = false
         }
     }

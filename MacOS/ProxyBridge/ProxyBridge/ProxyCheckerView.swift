@@ -13,36 +13,62 @@ struct ProxyCheckerView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text("Host:").fontWeight(.medium)
-                TextField("www.google.com", text: $model.targetHost)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 180)
-                Text("Port:").fontWeight(.medium)
-                TextField("80", text: $model.targetPort)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 70)
-                Spacer()
-                Button("Retest") { model.run() }
+        SheetScaffold(title: "测试代理",
+                      subtitle: "\(config.typeLabel) \(config.serverText)\(config.name.isEmpty ? "" : " · \(config.name)")",
+                      width: 620) {
+            VStack(alignment: .leading, spacing: DS.Space.m) {
+                HStack(spacing: DS.Space.s) {
+                    TextField("目标主机", text: $model.targetHost, prompt: Text("www.google.com"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(DS.Font.mono)
+                    TextField("端口", text: $model.targetPort, prompt: Text("80"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(DS.Font.mono)
+                        .frame(width: 72)
+                    Button {
+                        model.run()
+                    } label: {
+                        if model.isRunning {
+                            ProgressView().controlSize(.small).frame(width: 52)
+                        } else {
+                            Text("重新测试").frame(width: 52)
+                        }
+                    }
                     .disabled(model.isRunning)
-                Button("Close") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding()
-            .background(Color(NSColor.controlBackgroundColor))
+                }
 
-            Divider()
-
-            ScrollView {
-                Text(model.log)
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                ScrollView {
+                    Text(model.log.isEmpty ? " " : model.log)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(DS.Space.m)
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: DS.Radius.container, style: .continuous)
+                        .fill(DS.Palette.subtleFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.container, style: .continuous)
+                        .strokeBorder(DS.Palette.separator.opacity(0.6), lineWidth: 0.5)
+                )
             }
+            .padding(.horizontal, DS.Space.xl)
+            .padding(.vertical, DS.Space.m)
+            .frame(height: 360)
+        } footer: {
+            if !model.isRunning, let verdict = model.verdict {
+                FieldHint(text: verdict.text,
+                          symbol: verdict.ok ? "checkmark.circle.fill" : "xmark.circle.fill",
+                          tint: verdict.ok ? DS.Palette.ok : DS.Palette.danger)
+                    .transition(.opacity)
+            }
+            Spacer()
+            Button("完成") { dismiss() }
+                .keyboardShortcut(.cancelAction)
         }
-        .frame(width: 640, height: 460)
+        .animation(DS.Motion.standard, value: model.isRunning)
         .onAppear { model.run() }
     }
 }
@@ -52,6 +78,8 @@ final class ProxyCheckerModel: ObservableObject {
     @Published var targetHost = "www.google.com"
     @Published var targetPort = "80"
     @Published var isRunning = false
+    // a one line summary for the sheet footer, set when a run ends
+    @Published var verdict: (ok: Bool, text: String)?
 
     private let config: ProxyBridgeViewModel.ProxyConfig
 
@@ -62,6 +90,7 @@ final class ProxyCheckerModel: ObservableObject {
     func run() {
         guard !isRunning else { return }
         isRunning = true
+        verdict = nil
         log = ""
         let host = targetHost.trimmingCharacters(in: .whitespaces)
         let port = Int(targetPort) ?? 80
@@ -69,6 +98,10 @@ final class ProxyCheckerModel: ObservableObject {
             self.performTests(targetHost: host, targetPort: port)
             DispatchQueue.main.async { self.isRunning = false }
         }
+    }
+
+    private func setVerdict(_ ok: Bool, _ text: String) {
+        DispatchQueue.main.async { self.verdict = (ok, text) }
     }
 
     private func line(_ text: String) {
@@ -81,92 +114,94 @@ final class ProxyCheckerModel: ObservableObject {
         let isSocks5 = config.type.lowercased() == "socks5"
         let hasAuth = config.username != nil && config.password != nil
 
-        line("Proxy:    \(proxyHost):\(proxyPort)")
-        line("Protocol: \(config.type.uppercased())")
-        line("Auth:     \(hasAuth ? "yes" : "no")")
-        line("Target:   \(targetHost):\(targetPort)")
+        line("代理      \(proxyHost):\(proxyPort)")
+        line("协议      \(config.type.uppercased())")
+        line("认证      \(hasAuth ? "是" : "否")")
+        line("目标      \(targetHost):\(targetPort)")
         line("")
 
         // Test 1 - reach the proxy
-        line("Test 1: Connection to the proxy server")
+        line("测试 1：连接代理服务器")
         guard let (fd1, ms1) = openConnection(host: proxyHost, port: proxyPort) else {
-            line("  Could not connect to the proxy")
-            line("  Test 1 failed")
+            line("  ✗ 无法连接到代理")
+            line("  测试 1 未通过")
             line("")
-            line("Testing finished: proxy is not reachable.")
+            line("测试结束：代理不可达。")
+            setVerdict(false, "代理不可达")
             return
         }
-        line(String(format: "  Connection established (%.0f ms)", ms1))
-        line("  Test 1 passed")
+        line(String(format: "  ✓ 已建立连接（%.0f ms）", ms1))
+        line("  测试 1 通过")
         line("")
 
         // Test 2 - go through the proxy to the target
-        line("Test 2: Connection through the proxy server")
+        line("测试 2：通过代理连接目标")
         var connected = false
         if isSocks5 {
             if socks5Handshake(fd1, hasAuth: hasAuth) {
                 let (ok, reason) = socks5Connect(fd1, host: targetHost, port: targetPort)
                 connected = ok
-                if !ok { line("  SOCKS5 CONNECT failed: \(reason)") }
+                if !ok { line("  ✗ SOCKS5 CONNECT 失败：\(reason)") }
             } else {
-                line("  SOCKS5 handshake or auth failed")
+                line("  ✗ SOCKS5 握手或认证失败")
             }
         } else {
             let (ok, firstLine) = httpConnect(fd1, host: targetHost, port: targetPort)
             connected = ok
-            if !ok { line("  HTTP CONNECT failed: \(firstLine)") }
+            if !ok { line("  ✗ HTTP CONNECT 失败：\(firstLine)") }
         }
 
         if connected {
             let request = "GET / HTTP/1.0\r\nHost: \(targetHost)\r\nConnection: close\r\n\r\n"
             _ = sendAll(fd1, Array(request.utf8))
             let response = String(bytes: recvBytes(fd1, 512), encoding: .utf8) ?? ""
-            let status = response.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first.map(String.init) ?? "no response"
-            line("  Connection to \(targetHost):\(targetPort) established through the proxy")
-            line("  Page loaded: \(status)")
-            line("  Test 2 passed")
+            let status = response.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first.map(String.init) ?? "无响应"
+            line("  ✓ 已通过代理连接到 \(targetHost):\(targetPort)")
+            line("  页面响应：\(status)")
+            line("  测试 2 通过")
         } else {
-            line("  Test 2 failed")
+            line("  测试 2 未通过")
         }
         Darwin.close(fd1)
         line("")
 
         // Test 3 - latency (fresh connect to the proxy)
-        line("Test 3: Proxy server latency")
+        line("测试 3：代理服务器延迟")
         if let (fd3, ms3) = openConnection(host: proxyHost, port: proxyPort) {
-            line(String(format: "  Latency = %.0f ms", ms3))
-            line("  Test 3 passed")
+            line(String(format: "  延迟 %.0f ms", ms3))
+            line("  测试 3 通过")
             Darwin.close(fd3)
         } else {
-            line("  Could not measure latency")
-            line("  Test 3 failed")
+            line("  ✗ 无法测量延迟")
+            line("  测试 3 未通过")
         }
         line("")
 
         // Test 4 - SOCKS5 UDP ASSOCIATE support
         if isSocks5 {
-            line("Test 4: SOCKS5 UDP ASSOCIATE support")
+            line("测试 4：SOCKS5 UDP ASSOCIATE 支持")
             if let (fd4, _) = openConnection(host: proxyHost, port: proxyPort) {
                 if socks5Handshake(fd4, hasAuth: hasAuth) {
                     let (granted, info) = socks5UDPAssociate(fd4)
                     if granted {
-                        line("  UDP ASSOCIATE granted; relay = \(info)")
-                        line("  UDP is supported by this proxy")
+                        line("  ✓ UDP ASSOCIATE 已授权，中继 = \(info)")
+                        line("  此代理支持 UDP")
                     } else {
-                        line("  UDP ASSOCIATE rejected: \(info)")
-                        line("  UDP is not supported by this proxy")
+                        line("  ✗ UDP ASSOCIATE 被拒绝：\(info)")
+                        line("  此代理不支持 UDP")
                     }
                 } else {
-                    line("  Handshake failed")
+                    line("  ✗ 握手失败")
                 }
                 Darwin.close(fd4)
             } else {
-                line("  Could not connect to the proxy")
+                line("  ✗ 无法连接到代理")
             }
             line("")
         }
 
-        line("Testing finished.")
+        line("测试结束。")
+        setVerdict(connected, connected ? "代理工作正常" : "无法通过代理连接到目标")
     }
 
     // MARK: - sockets
@@ -306,7 +341,7 @@ final class ProxyCheckerModel: ObservableObject {
         req += "\r\n"
         guard sendAll(fd, Array(req.utf8)) else { return (false, "write failed") }
         let response = String(bytes: recvBytes(fd, 1024), encoding: .utf8) ?? ""
-        let firstLine = response.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first.map(String.init) ?? "no response"
+        let firstLine = response.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first.map(String.init) ?? "无响应"
         return (response.contains(" 200"), firstLine)
     }
 

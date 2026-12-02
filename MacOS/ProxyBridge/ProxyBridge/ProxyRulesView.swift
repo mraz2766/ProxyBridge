@@ -2,6 +2,7 @@ import SwiftUI
 import NetworkExtension
 import UniformTypeIdentifiers
 import AppKit
+import Combine
 
 struct ProxyRule: Identifiable, Codable {
     var localId: String
@@ -96,307 +97,437 @@ struct ProxyRule: Identifiable, Codable {
     }
 }
 
-struct ProxyRulesView: View {
-    @ObservedObject var viewModel: ProxyBridgeViewModel
-    @State private var rules: [ProxyRule] = []
-    @State private var selectedRuleIds: Set<String> = []
-    @State private var showAddRule = false
-    @State private var editingRule: ProxyRule?
-    
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Proxy Rules")
-                    .font(.title2)
-                    .fontWeight(.semibold)
-                
-                Spacer()
-                
-                Button(action: { 
-                    if selectedRuleIds.count == rules.count {
-                        selectedRuleIds.removeAll()
-                    } else {
-                        selectedRuleIds = Set(rules.map { $0.id })
-                    }
-                }) {
-                    HStack {
-                        Image(systemName: selectedRuleIds.count == rules.count ? "checkmark.square" : "square")
-                        Text(selectedRuleIds.count == rules.count ? "Deselect All" : "Select All")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                }
-                .disabled(rules.isEmpty)
-                
-                Button(action: { exportSelectedRules() }) {
-                    HStack {
-                        Image(systemName: "square.and.arrow.up")
-                        Text("Export")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                }
-                .disabled(selectedRuleIds.isEmpty)
-                
-                Button(action: { importRulesFromFile() }) {
-                    HStack {
-                        Image(systemName: "square.and.arrow.down")
-                        Text("Import")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                }
-                
-                Button(action: { showAddRule = true }) {
-                    HStack {
-                        Image(systemName: "plus")
-                        Text("Add Rule")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding()
-            
-            if rules.isEmpty {
-                Spacer()
-                VStack(spacing: 12) {
-                    Image(systemName: "list.bullet.rectangle")
-                        .font(.system(size: 48))
-                        .foregroundColor(.gray)
-                    Text("No rules configured")
-                        .font(.title3)
-                        .foregroundColor(.gray)
-                    Text("Click 'Add Rule' to create your first rule")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-            } else {
-                Table(rules) {
-                    TableColumn("") { rule in
-                        Toggle("", isOn: Binding(
-                            get: { selectedRuleIds.contains(rule.id) },
-                            set: { isSelected in
-                                if isSelected {
-                                    selectedRuleIds.insert(rule.id)
-                                } else {
-                                    selectedRuleIds.remove(rule.id)
-                                }
-                            }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .labelsHidden()
-                    }
-                    .width(32)
+// the rule list of the active profile. rules live in UserDefaults on the gui side and the
+// extension is just a mirror, exactly as before. this only keeps one copy in memory that the
+// rules page and the overview share, and follows outside changes (profile switch, a deleted proxy)
+final class RulesStore: ObservableObject {
+    static let shared = RulesStore()
 
-                    TableColumn("On") { rule in
-                        Toggle("", isOn: binding(for: rule))
-                            .toggleStyle(.switch)
-                            .labelsHidden()
-                    }
-                    .width(44)
+    @Published private(set) var rules: [ProxyRule] = []
+    private var cancellable: AnyCancellable?
+    private var lastSnapshot: NSArray = []
 
-                    TableColumn("") { rule in
-                        HStack(spacing: 12) {
-                            Button(action: { editingRule = rule }) {
-                                Image(systemName: "pencil")
-                            }
-                            .buttonStyle(.borderless)
-                            .foregroundColor(.blue)
-                            .help("Edit")
-
-                            Button(action: { deleteRule(rule) }) {
-                                Image(systemName: "trash")
-                            }
-                            .buttonStyle(.borderless)
-                            .foregroundColor(.red)
-                            .help("Delete")
-                        }
-                    }
-                    .width(60)
-
-                    TableColumn("SR") { rule in
-                        let index = (rules.firstIndex(where: { $0.id == rule.id }) ?? 0) + 1
-                        Text(verbatim: "\(index)")
-                    }
-                    .width(32)
-
-                    TableColumn("Name") { rule in
-                        Text(rule.name.isEmpty ? "=" : rule.name)
-                            .foregroundColor(rule.name.isEmpty ? .secondary : .primary)
-                    }
-                    .width(min: 90, ideal: 120)
-
-                    TableColumn("Bundle ID") { rule in
-                        Text(rule.processNames.isEmpty ? "Any" : rule.processNames)
-                    }
-                    .width(min: 100, ideal: 140)
-
-                    TableColumn("Target Hosts") { rule in
-                        Text((rule.targetHosts.isEmpty ? "Any" : rule.targetHosts) + (rule.includeLocalhost ? " + localhost" : ""))
-                    }
-                    .width(min: 100, ideal: 150)
-
-                    TableColumn("Target Ports") { rule in
-                        Text(rule.targetPorts.isEmpty ? "Any" : rule.targetPorts)
-                    }
-                    .width(min: 70, ideal: 100)
-
-                    TableColumn("Protocol") { rule in
-                        Text(rule.ruleProtocol)
-                    }
-                    .width(64)
-
-                    TableColumn("Action") { rule in
-                        Text(actionDisplayName(rule.action))
-                            .foregroundColor(actionColor(rule.action))
-                            .fontWeight(.semibold)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .width(min: 120, ideal: 160)
-                }
-                .padding()
-            }
-        }
-        .frame(minWidth: 900, minHeight: 500)
-        .onAppear {
-            loadRules()
-        }
-        // reload when the active profile changes so an open window isn't stale
-        .onChange(of: viewModel.activeProfile) { _ in
-            selectedRuleIds.removeAll()
-            loadRules()
-        }
-        .sheet(isPresented: $showAddRule) {
-            RuleEditorView(viewModel: viewModel, onCommit: { commitRule($0) })
-        }
-        .sheet(item: $editingRule) { rule in
-            RuleEditorView(viewModel: viewModel, existingRule: rule, onCommit: { commitRule($0) })
-        }
-    }
-    
-    private func binding(for rule: ProxyRule) -> Binding<Bool> {
-        Binding(
-            get: { rule.enabled },
-            set: { newValue in
-                toggleRule(rule, enabled: newValue)
-            }
-        )
-    }
-    
-    private func actionColor(_ action: String) -> Color {
-        switch action {
-        case "BLOCK": return .red
-        case "DIRECT": return .blue
-        case DefaultProxy.action: return viewModel.effectiveDefaultProxy == nil ? .blue : .green
-        default: return .green  // any proxy config UUID
-        }
+    private init() {
+        reload()
+        cancellable = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.reloadIfChanged() }
     }
 
-    private func actionDisplayName(_ action: String) -> String {
-        switch action {
-        case "DIRECT", "BLOCK": return action
-        case DefaultProxy.action:
-            if let proxy = viewModel.effectiveDefaultProxy { return "Default (\(proxy.displayName))" }
-            return "Default (no proxy, goes DIRECT)"
-        default:
-            return viewModel.proxyConfigs.first(where: { $0.id == action })?.displayName ?? action
-        }
+    var enabledCount: Int { rules.filter(\.enabled).count }
+
+    private func saved() -> [[String: Any]] {
+        UserDefaults.standard.array(forKey: "proxyRules") as? [[String: Any]] ?? []
     }
-    
-    // rules live in UserDefaults on the gui side, the extension is just a mirror
-    private func loadRules() {
-        let dicts = UserDefaults.standard.array(forKey: "proxyRules") as? [[String: Any]] ?? []
+
+    func reload() {
+        let dicts = saved()
+        lastSnapshot = dicts as NSArray
+        rules = dicts.map { ProxyRule(dict: $0) }
+    }
+
+    private func reloadIfChanged() {
+        let dicts = saved()
+        if (dicts as NSArray).isEqual(lastSnapshot) { return }
+        lastSnapshot = dicts as NSArray
         rules = dicts.map { ProxyRule(dict: $0) }
     }
 
     // persist the current list and push it to the extension if the tunnel is up
-    private func saveAndSync() {
-        UserDefaults.standard.set(rules.map { $0.toDict() }, forKey: "proxyRules")
+    private func saveAndSync(_ newRules: [ProxyRule], viewModel: ProxyBridgeViewModel) {
+        let dicts = newRules.map { $0.toDict() }
+        lastSnapshot = dicts as NSArray
+        rules = newRules
+        UserDefaults.standard.set(dicts, forKey: "proxyRules")
         if let session = viewModel.tunnelSession {
             RuleManager.resyncRules(session: session) { _, _ in }
         }
     }
 
-    func commitRule(_ rule: ProxyRule) {
-        if let index = rules.firstIndex(where: { $0.localId == rule.localId }) {
-            rules[index] = rule
+    func commit(_ rule: ProxyRule, viewModel: ProxyBridgeViewModel) {
+        var list = rules
+        if let index = list.firstIndex(where: { $0.localId == rule.localId }) {
+            list[index] = rule
         } else {
-            rules.append(rule)
+            list.append(rule)
         }
-        saveAndSync()
+        saveAndSync(list, viewModel: viewModel)
     }
 
-    private func deleteRule(_ rule: ProxyRule) {
-        rules.removeAll { $0.localId == rule.localId }
-        selectedRuleIds.remove(rule.localId)
-        saveAndSync()
+    func delete(_ ids: Set<String>, viewModel: ProxyBridgeViewModel) {
+        saveAndSync(rules.filter { !ids.contains($0.localId) }, viewModel: viewModel)
     }
 
-    private func toggleRule(_ rule: ProxyRule, enabled: Bool) {
+    func setEnabled(_ rule: ProxyRule, _ enabled: Bool, viewModel: ProxyBridgeViewModel) {
         guard let index = rules.firstIndex(where: { $0.localId == rule.localId }) else { return }
-        rules[index].enabled = enabled
-        saveAndSync()
+        var list = rules
+        list[index].enabled = enabled
+        saveAndSync(list, viewModel: viewModel)
     }
-    
-    private func getSelectedRules() -> [ProxyRule] {
-        return rules.filter { selectedRuleIds.contains($0.id) }
+
+    func duplicate(_ rule: ProxyRule, viewModel: ProxyBridgeViewModel) {
+        guard let index = rules.firstIndex(where: { $0.localId == rule.localId }) else { return }
+        var copy = rule
+        copy.localId = UUID().uuidString
+        var list = rules
+        list.insert(copy, at: index + 1)
+        saveAndSync(list, viewModel: viewModel)
     }
-    
-    private func exportSelectedRules() {
-        guard !selectedRuleIds.isEmpty else { return }
-        
-        let selectedRules = getSelectedRules()
-        
+
+    func move(_ rule: ProxyRule, by offset: Int, viewModel: ProxyBridgeViewModel) {
+        guard let index = rules.firstIndex(where: { $0.localId == rule.localId }) else { return }
+        let target = index + offset
+        guard rules.indices.contains(target) else { return }
+        var list = rules
+        list.swapAt(index, target)
+        saveAndSync(list, viewModel: viewModel)
+    }
+
+    func append(_ imported: [ProxyRule], viewModel: ProxyBridgeViewModel) {
+        saveAndSync(rules + imported, viewModel: viewModel)
+    }
+
+    // MARK: - files
+
+    func export(_ selection: [ProxyRule]) {
+        guard !selection.isEmpty else { return }
         let savePanel = NSSavePanel()
-        savePanel.title = "Export Proxy Rules"
-        savePanel.message = "Choose a location to save the selected rules"
+        savePanel.title = "导出规则"
+        savePanel.message = "选择保存规则文件的位置"
         savePanel.nameFieldStringValue = "ProxyBridge-Rules.json"
         savePanel.allowedContentTypes = [.json]
         savePanel.canCreateDirectories = true
-        
-        let response = savePanel.runModal()
-        guard response == .OK, let url = savePanel.url else { return }
-        
+        guard savePanel.runModal() == .OK, let url = savePanel.url else { return }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(selectedRules)
-            try data.write(to: url)
+            try encoder.encode(selection).write(to: url)
         } catch {
             print("Export failed: \(error)")
         }
     }
-    
-    private func importRulesFromFile() {
+
+    func importFromFile(viewModel: ProxyBridgeViewModel) {
         let openPanel = NSOpenPanel()
-        openPanel.title = "Import Proxy Rules"
-        openPanel.message = "Choose a rules file to import"
+        openPanel.title = "导入规则"
+        openPanel.message = "选择要导入的规则文件"
         openPanel.allowedContentTypes = [.json]
         openPanel.allowsMultipleSelection = false
         openPanel.canChooseDirectories = false
-        
-        let response = openPanel.runModal()
-        guard response == .OK, let url = openPanel.urls.first else { return }
-        
-        importRules(from: url)
-    }
-    
-    private func importRules(from url: URL) {
+        guard openPanel.runModal() == .OK, let url = openPanel.urls.first else { return }
         do {
             let data = try Data(contentsOf: url)
-            let importedRules = try JSONDecoder().decode([ProxyRule].self, from: data)
             // decode drops localId so each imported rule already has a fresh one
-            rules.append(contentsOf: importedRules)
-            saveAndSync()
+            let imported = try JSONDecoder().decode([ProxyRule].self, from: data)
+            append(imported, viewModel: viewModel)
         } catch {
-            print("Failed to import rules: \(error)")
+            let alert = NSAlert()
+            alert.messageText = "无法导入规则"
+            alert.informativeText = "文件不是有效的 ProxyBridge 规则文件。"
+            alert.runModal()
         }
     }
 }
+
+// MARK: - Rules page
+
+struct ProxyRulesView: View {
+    @ObservedObject var viewModel: ProxyBridgeViewModel
+    @ObservedObject private var store = RulesStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    @State private var search = ""
+    @State private var selecting = false
+    @State private var selection: Set<String> = []
+    @State private var showAddRule = false
+    @State private var editingRule: ProxyRule?
+    @State private var deleting: Set<String> = []
+
+    private var filtered: [(Int, ProxyRule)] {
+        let all = Array(store.rules.enumerated()).map { ($0.offset + 1, $0.element) }
+        let q = search.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return all }
+        return all.filter { _, r in
+            [r.name, r.processNames, r.targetHosts, r.targetPorts, r.ruleProtocol, Labels.action(r.action, viewModel: viewModel)]
+                .contains { $0.localizedCaseInsensitiveContains(q) }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageHeader(title: "规则", subtitle: subtitle) {
+                Menu {
+                    Button("导入规则…") { store.importFromFile(viewModel: viewModel) }
+                    Divider()
+                    Button("导出全部规则…") { store.export(store.rules) }
+                        .disabled(store.rules.isEmpty)
+                    Button("导出所选规则…") { store.export(store.rules.filter { selection.contains($0.id) }) }
+                        .disabled(selection.isEmpty)
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 28)
+                .help("导入与导出")
+
+                Button { showAddRule = true } label: {
+                    Label("新建规则", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut("n", modifiers: .command)
+            }
+
+            if store.rules.isEmpty {
+                EmptyStateView(
+                    symbol: "list.bullet.rectangle",
+                    title: "还没有规则",
+                    message: "规则决定哪些应用的流量走代理、直连或被阻止。没有匹配到任何规则的流量将直接连接。",
+                    actionTitle: "新建规则",
+                    action: { showAddRule = true }
+                )
+            } else {
+                toolbar
+                list
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: viewModel.activeProfile) { _ in
+            selection.removeAll()
+            store.reload()
+        }
+        .onAppear(perform: consumePendingAdd)
+        .onChange(of: router.pendingAdd) { _ in consumePendingAdd() }
+        .sheet(isPresented: $showAddRule) {
+            RuleEditorView(viewModel: viewModel, onCommit: { store.commit($0, viewModel: viewModel) })
+        }
+        .sheet(item: $editingRule) { rule in
+            RuleEditorView(viewModel: viewModel, existingRule: rule, onCommit: { store.commit($0, viewModel: viewModel) })
+        }
+        .alert(deleting.count > 1 ? "删除 \(deleting.count) 条规则？" : "删除这条规则？", isPresented: Binding(
+            get: { !deleting.isEmpty },
+            set: { if !$0 { deleting = [] } }
+        )) {
+            Button("删除", role: .destructive) {
+                withAnimation(DS.Motion.standard) {
+                    store.delete(deleting, viewModel: viewModel)
+                    selection.subtract(deleting)
+                }
+                deleting = []
+            }
+            Button("取消", role: .cancel) { deleting = [] }
+        } message: {
+            Text("此操作无法撤销。")
+        }
+    }
+
+    private var subtitle: String {
+        let total = store.rules.count
+        guard total > 0 else { return "按应用、目标和端口分流流量" }
+        return "共 \(total) 条，已启用 \(store.enabledCount) 条 · 配置文件「\(viewModel.activeProfile)」"
+    }
+
+    private func consumePendingAdd() {
+        if router.pendingAdd == .rules {
+            router.pendingAdd = nil
+            showAddRule = true
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: DS.Space.s) {
+            SearchField(placeholder: "搜索名称、应用、目标或动作", text: $search)
+                .frame(maxWidth: 320)
+            Spacer()
+            if selecting {
+                Text("已选 \(selection.count) 条")
+                    .font(DS.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity)
+                Button("全选") { selection = Set(filtered.map { $0.1.id }) }
+                    .controlSize(.small)
+                Button("删除") { deleting = selection }
+                    .controlSize(.small)
+                    .disabled(selection.isEmpty)
+            }
+            Button(selecting ? "完成" : "选择") {
+                withAnimation(DS.Motion.standard) {
+                    selecting.toggle()
+                    if !selecting { selection.removeAll() }
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, DS.Space.page)
+        .padding(.bottom, DS.Space.m)
+    }
+
+    private var list: some View {
+        ScrollView {
+            LazyVStack(spacing: 1) {
+                ruleHeader
+                ForEach(filtered, id: \.1.id) { index, rule in
+                    RuleRow(
+                        index: index,
+                        rule: rule,
+                        viewModel: viewModel,
+                        selecting: selecting,
+                        isSelected: selection.contains(rule.id),
+                        isFirst: index == 1,
+                        isLast: index == store.rules.count,
+                        onToggleSelect: { toggleSelection(rule) },
+                        onEnable: { store.setEnabled(rule, $0, viewModel: viewModel) },
+                        onEdit: { editingRule = rule },
+                        onDuplicate: { withAnimation(DS.Motion.standard) { store.duplicate(rule, viewModel: viewModel) } },
+                        onMove: { offset in withAnimation(DS.Motion.standard) { store.move(rule, by: offset, viewModel: viewModel) } },
+                        onDelete: { deleting = [rule.id] }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+                if filtered.isEmpty {
+                    Text("没有匹配“\(search)”的规则")
+                        .font(DS.Font.body)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 40)
+                }
+            }
+            .padding(.horizontal, DS.Space.page - 8)
+            .padding(.bottom, DS.Space.xl)
+        }
+    }
+
+    private var ruleHeader: some View {
+        HStack(spacing: DS.Space.m) {
+            if selecting { Color.clear.frame(width: 16) }
+            Color.clear.frame(width: 34)
+            Text("#").frame(width: 20, alignment: .trailing)
+            Text("规则").frame(maxWidth: .infinity, alignment: .leading)
+            Text("协议").frame(width: 76, alignment: .leading)
+            Text("动作").frame(width: 170, alignment: .leading)
+            Color.clear.frame(width: 26)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(.tertiary)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 4)
+    }
+
+    private func toggleSelection(_ rule: ProxyRule) {
+        if selection.contains(rule.id) { selection.remove(rule.id) } else { selection.insert(rule.id) }
+    }
+}
+
+private struct RuleRow: View {
+    let index: Int
+    let rule: ProxyRule
+    @ObservedObject var viewModel: ProxyBridgeViewModel
+    let selecting: Bool
+    let isSelected: Bool
+    let isFirst: Bool
+    let isLast: Bool
+    let onToggleSelect: () -> Void
+    let onEnable: (Bool) -> Void
+    let onEdit: () -> Void
+    let onDuplicate: () -> Void
+    let onMove: (Int) -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: DS.Space.m) {
+            if selecting {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.6))
+                    .frame(width: 16)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
+            Toggle("", isOn: Binding(get: { rule.enabled }, set: onEnable))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+                .frame(width: 34)
+
+            Text(verbatim: "\(index)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .frame(width: 20, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(DS.Font.rowTitle)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    detail("app", Labels.any(rule.processNames))
+                    detail("globe", Labels.any(rule.targetHosts) + (rule.includeLocalhost ? " + localhost" : ""))
+                    detail("number", Labels.any(rule.targetPorts))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Chip(text: Labels.protocolName(rule.ruleProtocol), tint: .secondary)
+                .frame(width: 76, alignment: .leading)
+
+            HStack(spacing: 5) {
+                Circle().fill(Labels.actionTint(rule.action, viewModel: viewModel)).frame(width: 6, height: 6)
+                Text(Labels.action(rule.action, viewModel: viewModel))
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(width: 170, alignment: .leading)
+
+            Menu {
+                Button("编辑…", action: onEdit)
+                Button("创建副本", action: onDuplicate)
+                Divider()
+                Button("上移", action: { onMove(-1) }).disabled(isFirst)
+                Button("下移", action: { onMove(1) }).disabled(isLast)
+                Divider()
+                Button("删除", role: .destructive, action: onDelete)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 24)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 26)
+        }
+        .opacity(rule.enabled ? 1 : 0.5)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .hoverRow(selected: selecting && isSelected)
+        .onTapGesture(count: 2) { if !selecting { onEdit() } }
+        .simultaneousGesture(TapGesture().onEnded { if selecting { onToggleSelect() } })
+        .contextMenu {
+            Button("编辑…", action: onEdit)
+            Button("创建副本", action: onDuplicate)
+            Button(rule.enabled ? "停用" : "启用") { onEnable(!rule.enabled) }
+            Divider()
+            Button("删除", role: .destructive, action: onDelete)
+        }
+        .animation(DS.Motion.quick, value: rule.enabled)
+    }
+
+    private var title: String {
+        if !rule.name.isEmpty { return rule.name }
+        return Labels.any(rule.processNames) == "任意" ? "所有应用" : rule.processNames
+    }
+
+    private func detail(_ symbol: String, _ text: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol == "app" ? "app.dashed" : symbol)
+                .font(.system(size: 9))
+            Text(text).lineLimit(1).truncationMode(.tail)
+        }
+        .font(DS.Font.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+// MARK: - Rule editor
 
 struct RuleEditorView: View {
     @ObservedObject var viewModel: ProxyBridgeViewModel
@@ -431,153 +562,103 @@ struct RuleEditorView: View {
         _includeLocalhost = State(initialValue: existingRule?.includeLocalhost ?? false)
     }
 
-    var body: some View {
-        VStack(spacing: 20) {
-            Text(isEditMode ? "Edit Rule" : "Add Rule")
-                .font(.title2)
-                .fontWeight(.semibold)
+    private var usesUDP: Bool { selectedProtocol == "UDP" || selectedProtocol == "BOTH" }
 
+    private var chosenProxyIsHTTP: Bool {
+        let chosenId = selectedAction == DefaultProxy.action ? viewModel.effectiveDefaultProxy?.id : selectedAction
+        return viewModel.proxyConfigs.first(where: { $0.id == chosenId })?.type.lowercased() == "http"
+    }
+
+    var body: some View {
+        SheetScaffold(title: isEditMode ? "编辑规则" : "新建规则",
+                      subtitle: "匹配到的流量将按所选动作处理。",
+                      width: 560) {
             Form {
                 Section {
-                    formField(
-                        label: "Rule Name",
-                        placeholder: "Optional, e.g. Work traffic",
-                        text: $ruleName,
-                        hint: "Shown in the rules list. Leave empty if you don't need one."
-                    )
+                    TextField("名称", text: $ruleName, prompt: Text("可选，例如：工作流量"))
+                } footer: {
+                    FieldHint(text: "显示在规则列表中，可留空。")
+                }
 
-                    formField(
-                        label: "Process / Bundle Identifier",
-                        placeholder: "*",
-                        text: $processNames,
-                        hint: "Matches the bundle id or the process name. Examples: com.apple.Safari; curl; Google Chrome Helper; *chrome*; *"
-                    )
-                    
-                    formField(
-                        label: "Target hosts",
-                        placeholder: "*",
-                        text: $targetHosts,
-                        hint: "IP: 127.0.0.1; 192.168.1.*; 10.0.0.1-10.0.0.254; ::1   Domain: github.com; *.github.com; *google*"
-                    )
-                    HStack(spacing: 4) {
-                        Image(systemName: viewModel.isDNSEnabled ? "info.circle" : "exclamationmark.triangle.fill")
-                            .foregroundColor(viewModel.isDNSEnabled ? .secondary : .orange)
-                        Text(viewModel.isDNSEnabled
-                             ? "Host names only match when Enable DNS is on in the Proxy menu. IP addresses always work."
-                             : "Enable DNS is off in the Proxy menu, so host names do not match. IP addresses still work.")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    
-                    formField(
-                        label: "Target ports",
-                        placeholder: "*",
-                        text: $targetPorts,
-                        hint: "Example: 80; 8000-9000; 3128"
-                    )
+                Section {
+                    TextField("应用", text: $processNames, prompt: Text("*"))
+                        .font(DS.Font.mono)
+                } header: {
+                    Text("匹配条件")
+                } footer: {
+                    FieldHint(text: "匹配 Bundle ID 或进程名，多个用分号分隔。例如：com.apple.Safari; curl; *chrome*; *")
+                }
 
+                Section {
+                    TextField("目标主机", text: $targetHosts, prompt: Text("*"))
+                        .font(DS.Font.mono)
+                    TextField("目标端口", text: $targetPorts, prompt: Text("*"))
+                        .font(DS.Font.mono)
+                    Toggle("包含本机流量（127.0.0.1、::1）", isOn: $includeLocalhost)
+                } footer: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Toggle("Include localhost traffic (127.0.0.1, ::1)", isOn: $includeLocalhost)
-                            .fontWeight(.medium)
-                        Text("Off: connections to this Mac itself are never touched by this rule. On: they can match it too, so a browser can be sent to a local server through the proxy. TCP only. Do not use it with * on a proxy that runs on this Mac, that proxy's own traffic would loop.")
-                            .font(.caption).foregroundColor(.secondary)
+                        FieldHint(text: "主机示例：127.0.0.1; 192.168.1.*; 10.0.0.1-10.0.0.254; github.com; *.github.com。端口示例：80; 8000-9000")
+                        FieldHint(text: viewModel.isDNSEnabled
+                                  ? "域名仅在开启 DNS 时匹配，IP 地址始终有效。目标主机与端口仅对 TCP 生效。"
+                                  : "DNS 已关闭，域名不会被匹配，IP 地址仍然有效。",
+                                  symbol: viewModel.isDNSEnabled ? nil : "exclamationmark.triangle.fill",
+                                  tint: viewModel.isDNSEnabled ? .secondary : DS.Palette.warn)
+                        if includeLocalhost {
+                            FieldHint(text: "仅 TCP。请勿对运行在本机上的代理使用 *，否则该代理自身的流量会形成回环。",
+                                      symbol: "exclamationmark.triangle.fill", tint: DS.Palette.warn)
+                        }
                     }
+                }
 
-                    HStack(spacing: 4) {
-                        Image(systemName: "info.circle").foregroundColor(.secondary)
-                        Text("Target hosts and ports only apply to TCP. UDP rules match on the app (bundle id) only.")
-                            .font(.caption).foregroundColor(.secondary)
+                Section {
+                    Picker("协议", selection: $selectedProtocol) {
+                        Text("TCP").tag("TCP")
+                        Text("UDP").tag("UDP")
+                        Text("TCP + UDP").tag("BOTH")
                     }
+                    .pickerStyle(.segmented)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Protocol")
-                            .fontWeight(.medium)
-                        Picker("", selection: $selectedProtocol) {
-                            Text("TCP").tag("TCP")
-                            Text("UDP").tag("UDP")
-                            Text("BOTH").tag("BOTH")
-                        }
-                        .pickerStyle(.segmented)
-                        if selectedProtocol == "UDP" || selectedProtocol == "BOTH" {
-                            HStack(alignment: .top, spacing: 4) {
-                                Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.yellow)
-                                Text("UDP only works with a SOCKS5 proxy. Not all SOCKS5 proxies support UDP by default, and SOCKS5 UDP support does not guarantee QUIC or HTTP/3 works - verify your proxy supports these separately.")
-                                    .font(.caption).foregroundColor(.secondary)
+                    Picker("动作", selection: $selectedAction) {
+                        Text("直连").tag("DIRECT")
+                        Text("阻止").tag("BLOCK")
+                        if !viewModel.proxyConfigs.isEmpty {
+                            Divider()
+                            Text("默认代理（\(viewModel.effectiveDefaultProxy.map { $0.name.isEmpty ? $0.serverText : $0.name } ?? "无")）").tag(DefaultProxy.action)
+                            Divider()
+                            ForEach(viewModel.proxyConfigs) { config in
+                                Text(config.name.isEmpty ? "\(config.typeLabel) \(config.serverText)" : "\(config.name) · \(config.typeLabel)").tag(config.id)
                             }
                         }
                     }
-                    
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Action")
-                            .fontWeight(.medium)
-                        Picker("", selection: $selectedAction) {
-                            Text("DIRECT").tag("DIRECT")
-                            Text("BLOCK").tag("BLOCK")
-                            if !viewModel.proxyConfigs.isEmpty {
-                                Divider()
-                                Text("Default (\(viewModel.effectiveDefaultProxy?.displayName ?? "no proxy"))").tag(DefaultProxy.action)
-                                Divider()
-                                ForEach(viewModel.proxyConfigs) { config in
-                                    Text(config.displayName).tag(config.id)
-                                }
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        if selectedProtocol == "UDP" || selectedProtocol == "BOTH" {
-                            let chosenId = selectedAction == DefaultProxy.action ? viewModel.effectiveDefaultProxy?.id : selectedAction
-                            let isHttp = viewModel.proxyConfigs.first(where: { $0.id == chosenId })?.type.lowercased() == "http"
-                            if isHttp {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.yellow)
-                                    Text("UDP only works with SOCKS5 proxy. HTTP proxies do not support UDP.")
-                                        .font(.caption).foregroundColor(.secondary)
-                                }
-                            }
+                } header: {
+                    Text("处理方式")
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if usesUDP {
+                            FieldHint(text: chosenProxyIsHTTP
+                                      ? "HTTP 代理不支持 UDP，UDP 流量需要 SOCKS5 代理。"
+                                      : "UDP 仅支持 SOCKS5 代理，且并非所有 SOCKS5 代理都支持 UDP 或 QUIC/HTTP3，请自行确认。UDP 规则仅按应用匹配。",
+                                      symbol: "exclamationmark.triangle.fill", tint: DS.Palette.warn)
                         }
                         if viewModel.proxyConfigs.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: "info.circle").foregroundColor(.secondary)
-                                Text("No proxy servers configured - add one in Proxy Settings.")
-                                    .font(.caption).foregroundColor(.secondary)
-                            }
+                            FieldHint(text: "尚未添加代理服务器，可在“代理服务器”页面添加。", symbol: "info.circle")
                         }
                     }
                 }
             }
             .formStyle(.grouped)
-            
-            HStack {
-                Button("Cancel") {
-                    dismiss()
-                }
+            .scrollContentBackground(.hidden)
+            .frame(height: 430)
+        } footer: {
+            Spacer()
+            Button("取消") { dismiss() }
                 .keyboardShortcut(.cancelAction)
-
-                Spacer()
-
-                Button("Save Rule") {
-                    saveRule()
-                }
+            Button(isEditMode ? "保存" : "添加规则") { saveRule() }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-            }
-            .padding(.horizontal)
-        }
-        .padding()
-        .frame(width: 600, height: 700)
-    }
-    
-    @ViewBuilder
-    private func formField(label: String, placeholder: String, text: Binding<String>, hint: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(label)
-                .fontWeight(.medium)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-            Text(hint)
-                .font(.caption)
-                .foregroundColor(.secondary)
         }
     }
-    
+
     private func saveRule() {
         let rule = ProxyRule(
             localId: existingRule?.localId ?? UUID().uuidString,
@@ -597,13 +678,13 @@ struct RuleEditorView: View {
 
 struct RulesDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
-    
+
     var rules: [ProxyRule]
-    
+
     init(rules: [ProxyRule]) {
         self.rules = rules
     }
-    
+
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else {
             throw CocoaError(.fileReadCorruptFile)
@@ -611,7 +692,7 @@ struct RulesDocument: FileDocument {
         let decoder = JSONDecoder()
         rules = try decoder.decode([ProxyRule].self, from: data)
     }
-    
+
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

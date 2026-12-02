@@ -193,11 +193,12 @@
 				};
 			};
 			buildConfigurationList = 8466A1CE2EC63B9400A8C2E5 /* Build configuration list for PBXProject "ProxyBridge" */;
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
 				Base,
+				"zh-Hans",
 			);
 			mainGroup = 8466A1CA2EC63B9400A8C2E5;
 			minimizedProjectReferenceProxies = 1;
