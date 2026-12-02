@@ -41,6 +41,8 @@ enum {
     S_UPD_DONTASK, S_UPD_LATEST, S_UPD_ERR, S_UPD_DLING, S_UPD_DLFAIL,
     S_L_NAME, S_COL_NAME, S_CHK_SENDDOMAIN,
     S_M_ZOOM_IN, S_M_ZOOM_OUT, S_M_ZOOM_RESET,
+    S_M_THEME, S_M_THEME_SYS, S_M_THEME_LIGHT, S_M_THEME_DARK,
+    S_HDR_ON, S_HDR_OFF, S_HDR_SUB, S_HDR_SERVERS, S_HDR_RULES,
     S_COUNT
 };
 
@@ -226,6 +228,15 @@ static const wchar_t* const g_strings[S_COUNT][2] = {
     /* S_M_ZOOM_IN         */ { L"Increase Text Size	Ctrl++", L"放大文字	Ctrl++" },
     /* S_M_ZOOM_OUT        */ { L"Decrease Text Size	Ctrl+-", L"缩小文字	Ctrl+-" },
     /* S_M_ZOOM_RESET      */ { L"Reset Text Size	Ctrl+0", L"重置文字大小	Ctrl+0" },
+    /* S_M_THEME            */ { L"Appearance", L"外观" },
+    /* S_M_THEME_SYS        */ { L"Use System Setting", L"跟随系统" },
+    /* S_M_THEME_LIGHT      */ { L"Light", L"浅色" },
+    /* S_M_THEME_DARK       */ { L"Dark", L"深色" },
+    /* S_HDR_ON             */ { L"Proxy is running", L"代理运行中" },
+    /* S_HDR_OFF            */ { L"Proxy is paused", L"代理已暂停" },
+    /* S_HDR_SUB            */ { L"Profile %s  \x00B7  %d proxies  \x00B7  %d rules on", L"配置文件 %s  \x00B7  %d 个代理  \x00B7  已启用 %d 条规则" },
+    /* S_HDR_SERVERS        */ { L"Proxy Servers", L"代理服务器" },
+    /* S_HDR_RULES          */ { L"Rules", L"规则" },
 };
 
 static const wchar_t* T(int id) { return g_strings[id][g_lang ? 1 : 0]; }

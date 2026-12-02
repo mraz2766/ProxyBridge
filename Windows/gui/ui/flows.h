@@ -218,7 +218,7 @@ static void FlowsSetColumns(void)
 static HWND FlowsCreate(HWND parent)
 {
     g_hFlows = CreateWindowExW(0, WC_LISTVIEWW, NULL,
-                               WS_CHILD | WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
+                               WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
                                0, 0, 0, 0, parent, (HMENU)(UINT_PTR)IDC_FLOWS, g_hInst, NULL);
     if (!g_hFlows) return NULL;
     DarkListView(g_hFlows, LVS_EX_LABELTIP);
@@ -343,7 +343,7 @@ static LRESULT FlowsNotify(LPARAM lp)
         if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
         {
             int i = (int)cd->nmcd.dwItemSpec;
-            if (i >= 0 && i < g_flN && g_fl[g_flView[i]].closedAt) cd->clrText = RGB(128, 128, 128);
+            if (i >= 0 && i < g_flN && g_fl[g_flView[i]].closedAt) cd->clrText = C_DIM;
             return CDRF_NEWFONT;
         }
         return CDRF_DODEFAULT;

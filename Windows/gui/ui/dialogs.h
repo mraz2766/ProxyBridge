@@ -87,7 +87,7 @@ static void FillColumns(HWND lv, int count)
 static void DarkListView(HWND lv, DWORD extraExStyle)
 {
     ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | extraExStyle);
-    SetWindowTheme(lv, L"DarkMode_Explorer", NULL);
+    SetWindowTheme(lv, g_dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
     ListView_SetBkColor(lv, C_PANEL);
     ListView_SetTextBkColor(lv, C_PANEL);
     ListView_SetTextColor(lv, C_TEXT);
@@ -158,7 +158,7 @@ INT_PTR CALLBACK ServerEditDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         CheckDlgButton(dlg, IDC_SE_AUTH, hasAuth ? BST_CHECKED : BST_UNCHECKED);
         EnableWindow(GetDlgItem(dlg, IDC_SE_USER), hasAuth);
         EnableWindow(GetDlgItem(dlg, IDC_SE_PASS), hasAuth);
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         return TRUE;
     }
     PB_DARK_CTLCOLORS;
@@ -259,7 +259,7 @@ INT_PTR CALLBACK CheckerDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SetDlgItemInt(dlg, IDC_CK_PORT, 80, FALSE);
         SendDlgItemMessageW(dlg, IDC_CK_LOG, WM_SETFONT,
                             (WPARAM)(g_hMono ? g_hMono : (HFONT)GetStockObject(ANSI_FIXED_FONT)), TRUE);
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         CheckerStart(dlg);
         return TRUE;
     PB_DARK_CTLCOLORS;
@@ -299,7 +299,7 @@ INT_PTR CALLBACK ServersDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SetDlgItemTextW(dlg, IDC_SV_REMOVE, T(S_BTN_REMOVE));
         SetDlgItemTextW(dlg, IDC_SV_CHECK,  T(S_BTN_CHECK));
         SetDlgItemTextW(dlg, IDCANCEL,      T(S_BTN_CLOSE));
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         InitServerList(GetDlgItem(dlg, IDC_SV_LIST));
         RefreshServerList(GetDlgItem(dlg, IDC_SV_LIST));
         return TRUE;
@@ -842,7 +842,7 @@ INT_PTR CALLBACK ProcPickDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SetDlgItemTextW(dlg, IDCANCEL,        T(S_BTN_CANCEL));
         SendDlgItemMessageW(dlg, IDC_PP_SEARCH, EM_LIMITTEXT, 255, 0);
         SendDlgItemMessageW(dlg, IDC_PP_SEARCH, EM_SETCUEBANNER, TRUE, (LPARAM)T(S_PP_SEARCH));
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         HWND lv = GetDlgItem(dlg, IDC_PP_LIST);
         DarkListView(lv, 0);
         struct { int s; int w; } cols[] = { {S_PP_COL_NAME, 150}, {S_PP_COL_PID, 80}, {S_PP_COL_PATH, 380} };
@@ -971,12 +971,13 @@ INT_PTR CALLBACK RuleEditDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         CheckDlgButton(dlg, IDC_RE_ENABLED, r->enabled ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(dlg, IDC_RE_LOCALHOST, r->localhost ? BST_CHECKED : BST_UNCHECKED);
         RuleSyncLocalhostVisibility(dlg);
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         return TRUE;
     }
-    case WM_CTLCOLORDLG:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
+        return DlgFieldColor(wp);
+    case WM_CTLCOLORDLG:
     case WM_CTLCOLORBTN:
         return DlgCtlColor(wp);
     case WM_CTLCOLORSTATIC:
@@ -1085,7 +1086,7 @@ INT_PTR CALLBACK RulesDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SetDlgItemTextW(dlg, IDC_RL_HINT,   T(S_RULES_HINT));
         SetDlgItemTextW(dlg, IDCANCEL,      T(S_BTN_CLOSE));
         SetDlgItemTextW(dlg, IDC_RL_CLEAR,  L"\x2715");             // multiplication X
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         InitRulesList(GetDlgItem(dlg, IDC_RL_LIST));
         g_rlWordN = 0; g_rlMapN = 0;                                  // always open with the full list
         SendDlgItemMessageW(dlg, IDC_RL_SEARCH, EM_LIMITTEXT, 255, 0);
@@ -1240,7 +1241,7 @@ INT_PTR CALLBACK FilterEditDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         int ai = 0; if (!_wcsicmp(f->action, L"Direct")) ai = 1; else if (!_wcsicmp(f->action, L"Proxy")) ai = 2; else if (!_wcsicmp(f->action, L"Blocked")) ai = 3;
         SendMessageW(pr, CB_SETCURSEL, pi, 0);
         SendMessageW(ac, CB_SETCURSEL, ai, 0);
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         return TRUE;
     }
     PB_DARK_CTLCOLORS;
@@ -1307,7 +1308,7 @@ INT_PTR CALLBACK FiltersDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SetDlgItemTextW(dlg, IDC_FL_EDIT,   T(S_BTN_EDITDOTS));
         SetDlgItemTextW(dlg, IDC_FL_REMOVE, T(S_BTN_REMOVE));
         SetDlgItemTextW(dlg, IDCANCEL,      T(S_BTN_CLOSE));
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         InitFilterList(GetDlgItem(dlg, IDC_FL_LIST));
         RefreshFilterList(GetDlgItem(dlg, IDC_FL_LIST));
         return TRUE;
@@ -1368,7 +1369,7 @@ INT_PTR CALLBACK NameDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SetDlgItemTextW(dlg, IDC_NAME_PROMPT, T(S_L_PROFNAME));
         SetDlgItemTextW(dlg, IDOK, T(S_BTN_OK));
         SetDlgItemTextW(dlg, IDCANCEL, T(S_BTN_CANCEL));
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         SetFocus(GetDlgItem(dlg, IDC_NAME_EDIT));
         return FALSE;
     PB_DARK_CTLCOLORS;
@@ -1411,7 +1412,7 @@ INT_PTR CALLBACK AboutDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                       DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         SendDlgItemMessageW(dlg, IDC_AB_TITLE, WM_SETFONT, (WPARAM)s_titleFont, TRUE);
-        InitDarkMode(dlg);
+        ApplyWindowTheme(dlg);
         AboutCenterLink(dlg, IDC_AB_WEB);
         AboutCenterLink(dlg, IDC_AB_GITHUB);
         return TRUE;

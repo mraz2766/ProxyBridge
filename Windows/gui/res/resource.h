@@ -63,6 +63,9 @@
 #define IDM_PROFILE_EXPORT          243
 #define IDM_LANG_EN                 250
 #define IDM_LANG_ZH                 251
+#define IDM_THEME_SYSTEM            252   // Settings > Appearance
+#define IDM_THEME_LIGHT             253
+#define IDM_THEME_DARK              254
 #define IDM_PROFILE_SWITCH_BASE     2000   // switch items: base + index
 
 // Proxy Servers (list) dialog

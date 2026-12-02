@@ -283,7 +283,8 @@ void PB_ProfileDefaults(PBProfile* p, const wchar_t* name)
     p->logEveryConnection = 0;
     p->closeToTray       = 1;
     p->fontZoom          = 100;
-    lstrcpynW(p->language, L"en", 8);
+    lstrcpynW(p->language, L"zh", 8);
+    lstrcpynW(p->theme, L"system", 8);
 }
 
 // Makes proxy-config ids unique and non-zero and positions the allocator past every id in use.
@@ -330,7 +331,8 @@ void PB_ProfileLoad(const wchar_t* name, PBProfile* p)
         p->nextCfgId         = (UINT32)json_long(root, "NextProxyConfigId", 0);
         p->fontZoom          = (int)json_long(root, "FontZoom", 100);
         if (p->fontZoom < 60 || p->fontZoom > 300) p->fontZoom = 100;
-        u2w(json_str(root, "Language", "en"), p->language, 8);
+        u2w(json_str(root, "Language", "zh"), p->language, 8);
+        u2w(json_str(root, "Theme", "system"), p->theme, 8);
 
         JVal* cfgs = json_get(root, "ProxyConfigs");
         if (cfgs && cfgs->type == J_ARR)
@@ -421,6 +423,7 @@ BOOL PB_ProfileSave(const wchar_t* name, const PBProfile* p)
     sb_put(&b, "  \"AutoClearConnectionLogs\": ");  sb_put(&b, p->autoClearLogs ? "true" : "false");     sb_put(&b, ",\n");
     sb_put(&b, "  \"LogEveryConnection\": ");      sb_put(&b, p->logEveryConnection ? "true" : "false");   sb_put(&b, ",\n");
     put_kv_str(&b, "  ", "Language", p->language, ",\n");
+    put_kv_str(&b, "  ", "Theme", p->theme[0] ? p->theme : L"system", ",\n");
     sb_put(&b, "  \"CloseToTray\": ");              sb_put(&b, p->closeToTray ? "true" : "false");       sb_put(&b, ",\n");
     { char zb[48]; _snprintf_s(zb, sizeof(zb), _TRUNCATE, "  \"FontZoom\": %d,\n", p->fontZoom); sb_put(&b, zb); }
     { char nb[64]; _snprintf_s(nb, sizeof(nb), _TRUNCATE, "  \"NextProxyConfigId\": %u,\n", (unsigned)(p->nextCfgId ? p->nextCfgId : 1)); sb_put(&b, nb); }

@@ -40,21 +40,29 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "uxtheme.lib")
 
-// dark theme
-#define C_BG      RGB(0x1E, 0x1E, 0x1E)   // window / edit background
-#define C_PANEL   RGB(0x25, 0x25, 0x26)   // strip background
-#define C_TEXT    RGB(0xD4, 0xD4, 0xD4)
-#define C_DIM     RGB(0x8A, 0x8A, 0x8A)
-#define C_TAB     RGB(0x2D, 0x2D, 0x30)   // inactive tab
-#define C_TABSEL  RGB(0x1E, 0x1E, 0x1E)   // active tab (matches content)
-#define C_TABHOT  RGB(0x3E, 0x3E, 0x42)   // hovered tab
-#define C_ACCENT  RGB(0x00, 0x7A, 0xCC)   // active-tab top strip
-#define C_MENU    RGB(0x2D, 0x2D, 0x30)
-#define C_MENUHOT RGB(0x3E, 0x3E, 0x46)
-#define C_LINE    RGB(0x3F, 0x3F, 0x46)
-#define C_WARN    RGB(0xD7, 0xA5, 0x22)   // amber hint for the UDP note
+// theme palette (light or dark, see ui/theme.h). The C_* names read the live palette so the
+// whole UI follows a theme switch.
+typedef struct {
+    COLORREF bg, panel, text, dim, tab, tabSel, tabHot, accent, menu, menuHot, line, warn, ok, field;
+} PBPalette;
+static PBPalette g_pal;
+static BOOL      g_dark = FALSE, g_palReady = FALSE;
+#define C_BG      (g_pal.bg)       // window background
+#define C_PANEL   (g_pal.panel)    // cards / lists / log surface
+#define C_TEXT    (g_pal.text)
+#define C_DIM     (g_pal.dim)
+#define C_TAB     (g_pal.tab)
+#define C_TABSEL  (g_pal.tabSel)
+#define C_TABHOT  (g_pal.tabHot)   // hover fill
+#define C_ACCENT  (g_pal.accent)
+#define C_MENU    (g_pal.menu)
+#define C_MENUHOT (g_pal.menuHot)
+#define C_LINE    (g_pal.line)     // hairline borders
+#define C_WARN    (g_pal.warn)     // amber hint for the UDP note
+#define C_OKCLR   (g_pal.ok)       // "running" status dot
+#define C_FIELD   (g_pal.field)    // input fill
 
-static HBRUSH g_brBg, g_brPanel, g_brTab, g_brTabSel, g_brTabHot, g_brAccent, g_brMenu, g_brMenuHot;
+static HBRUSH g_brBg, g_brPanel, g_brTab, g_brTabSel, g_brTabHot, g_brAccent, g_brMenu, g_brMenuHot, g_brField;
 static int    g_tabHot = -1;   // hovered tab index (owner-draw)
 
 // Undocumented immersive-menu messages (as used by Windows Terminal's dark-mode shim).
@@ -113,6 +121,13 @@ static LogStore g_connStore, g_actStore;
 #define TIMER_LOG 1                // batched log-flush timer
 static int g_idleTicks = 0;        // consecutive idle flushes (for working-set trim)
 static HFONT     g_hMono, g_hUi;
+static HFONT     g_hUiBold, g_hTitle;      // selected tab label / header status line
+static HWND      g_hSwitch, g_hBtnServers, g_hBtnRules;   // header: main switch + quick access
+static HWND      g_hBtnHot = NULL;         // owner-drawn header button under the mouse
+static int       g_curTab = 0;
+static RECT      g_rcHeader, g_rcSearch, g_rcCard;       // painted by the main window
+static int       g_swPos = 100;            // switch knob position 0..100 (animated)
+#define TIMER_SWITCH 7
 
 // Text scale. g_dpi is the system DPI (the app is system-DPI aware, so nothing is scaled for
 // us); g_zoom is the user's extra text-size percentage (Settings > Text Size, Ctrl+wheel,
@@ -181,6 +196,8 @@ static void SyncMenuChecks(HWND hwnd);
 static void BuildMainMenu(HWND hwnd);
 static void ApplyZoom(HWND hwnd);
 static void RelocalizeUI(HWND hwnd);
+static void ThemeChanged(HWND hwnd);
+static void ThemeMainExtras(void);
 static UINT32 EngineAddRule(PBRule* r);
 static void EngineEditRule(PBRule* r);
 INT_PTR CALLBACK ServersDlgProc(HWND, UINT, WPARAM, LPARAM);
@@ -327,6 +344,7 @@ static void SwitchToProfile(const wchar_t* name)
     g_closeToTray = g_profile.closeToTray;
     g_autoClear = g_profile.autoClearLogs;
     g_logEvery = g_profile.logEveryConnection != 0;
+    if (g_hMain) ThemeChanged(g_hMain);
     if (g_profile.fontZoom != g_zoom) { g_zoom = g_profile.fontZoom; ApplyZoom(g_hMain); }
     ApplyFilterSnapshot();
     g_api.SetTrafficLoggingEnabled(g_trafficLog);
@@ -342,6 +360,8 @@ static void UpdateTitle(void)
 {
     wchar_t t[160]; _snwprintf_s(t, 160, _TRUNCATE, L"%s - %s%s", APP_TITLE, g_activeProfile, g_proxyEnabled ? L"" : T(S_TITLE_PAUSED));
     SetWindowTextW(g_hMain, t);
+    if (g_hMain) InvalidateRect(g_hMain, &g_rcHeader, FALSE);
+    if (g_hMain && g_hSwitch) SetTimer(g_hMain, TIMER_SWITCH, 15, NULL);   // slide the switch knob
 }
 
 // Add an owner-drawn top-level menu item (so the menu row can be taller). The label pointer
@@ -399,6 +419,11 @@ static void BuildMainMenu(HWND hwnd)
     AppendMenuW(lang, MF_STRING, IDM_LANG_EN, T(S_M_LANG_EN));
     AppendMenuW(lang, MF_STRING, IDM_LANG_ZH, T(S_M_LANG_ZH));
     AppendMenuW(settings, MF_POPUP, (UINT_PTR)lang, T(S_M_LANG));
+    HMENU theme = CreatePopupMenu();
+    AppendMenuW(theme, MF_STRING, IDM_THEME_SYSTEM, T(S_M_THEME_SYS));
+    AppendMenuW(theme, MF_STRING, IDM_THEME_LIGHT,  T(S_M_THEME_LIGHT));
+    AppendMenuW(theme, MF_STRING, IDM_THEME_DARK,   T(S_M_THEME_DARK));
+    AppendMenuW(settings, MF_POPUP, (UINT_PTR)theme, T(S_M_THEME));
     AppendTopMenu(bar, settings, T(S_M_SETTINGS));
 
     HMENU help = CreatePopupMenu();
@@ -441,6 +466,8 @@ static void RelocalizeUI(HWND hwnd)
     SetWindowTextW(g_hFlowsClear, T(S_FL_CLEAR));
     // The tab strip, the Clear buttons and the search cue banners all carry localized
     // text too - refresh them here so a language switch updates them without a restart.
+    SetWindowTextW(g_hBtnServers, T(S_HDR_SERVERS));
+    SetWindowTextW(g_hBtnRules,   T(S_HDR_RULES));
     SetWindowTextW(g_hConnClear, T(S_BTN_CLEARLOGS));
     SetWindowTextW(g_hActClear,  T(S_BTN_CLEARLOGS));
     SendMessageW(g_hConnSearch, EM_SETCUEBANNER, TRUE, (LPARAM)T(S_SEARCH_CUE));
@@ -479,19 +506,37 @@ static void TrayUpdateTip(void)
 static void TrayRemove(void) { if (g_trayAdded) { Shell_NotifyIconW(NIM_DELETE, &g_tray); g_trayAdded = FALSE; } }
 static void ShowMainWindow(HWND hwnd) { ShowWindow(hwnd, SW_SHOW); ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
 
-// Creates the three main-window fonts at the current DPI * zoom. Existing handles are left
+static int CALLBACK FontFoundProc(const LOGFONTW* lf, const TEXTMETRICW* tm, DWORD type, LPARAM lp)
+{ (void)lf; (void)tm; (void)type; *(BOOL*)lp = TRUE; return 0; }
+static BOOL FontExists(const wchar_t* face)
+{
+    LOGFONTW lf; ZeroMemory(&lf, sizeof(lf)); lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+    BOOL found = FALSE; HDC dc = GetDC(NULL);
+    EnumFontFamiliesExW(dc, &lf, (FONTENUMPROCW)FontFoundProc, (LPARAM)&found, 0);
+    ReleaseDC(NULL, dc);
+    return found;
+}
+// Windows 11 ships Segoe UI Variable, Segoe Fluent Icons and Cascadia Mono; Windows 10 falls back.
+static const wchar_t* UiFace(void)   { static int k = -1; if (k < 0) k = FontExists(L"Segoe UI Variable Text"); return k ? L"Segoe UI Variable Text" : L"Segoe UI"; }
+static const wchar_t* IconFace(void) { static int k = -1; if (k < 0) k = FontExists(L"Segoe Fluent Icons");     return k ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets"; }
+static const wchar_t* MonoFace(void) { static int k = -1; if (k < 0) k = FontExists(L"Cascadia Mono");          return k ? L"Cascadia Mono" : L"Consolas"; }
+
+static HFONT MkFont(int px, int weight, const wchar_t* face, DWORD pitch, DWORD quality)
+{
+    return CreateFontW(-Sc(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
+                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, quality, pitch, face);
+}
+
+// Creates the main-window fonts at the current DPI * zoom. Existing handles are left
 // alone so the caller can swap them onto the controls first and delete the old ones after.
 static void MakeFonts(void)
 {
-    g_hUi   = CreateFontW(-Sc(16), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                          DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    g_hMono = CreateFontW(-Sc(16), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
-                          FIXED_PITCH | FF_MODERN, L"Consolas");
-    g_hIcon = CreateFontW(-Sc(18), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                          DEFAULT_PITCH | FF_DONTCARE, L"Segoe MDL2 Assets");
+    g_hUi     = MkFont(15, FW_NORMAL,   UiFace(),   DEFAULT_PITCH | FF_DONTCARE, CLEARTYPE_QUALITY);
+    g_hUiBold = MkFont(15, FW_SEMIBOLD, UiFace(),   DEFAULT_PITCH | FF_DONTCARE, CLEARTYPE_QUALITY);
+    g_hTitle  = MkFont(20, FW_SEMIBOLD, UiFace(),   DEFAULT_PITCH | FF_DONTCARE, CLEARTYPE_QUALITY);
+    g_hMono   = MkFont(14, FW_NORMAL,   MonoFace(), FIXED_PITCH | FF_MODERN,     CLEARTYPE_QUALITY);
+    g_hIcon   = MkFont(16, FW_NORMAL,   IconFace(), DEFAULT_PITCH | FF_DONTCARE, CLEARTYPE_QUALITY);
 }
 
 static void LayoutMain(HWND hwnd);
@@ -501,8 +546,10 @@ static void SaveActive(void);
 // Applies g_zoom: new fonts onto every control, relayout, then free the old fonts.
 static void ApplyZoom(HWND hwnd)
 {
-    HFONT oUi = g_hUi, oMono = g_hMono, oIcon = g_hIcon;
+    HFONT oUi = g_hUi, oMono = g_hMono, oIcon = g_hIcon, oBold = g_hUiBold, oTitle = g_hTitle;
     MakeFonts();
+    SendMessageW(g_hBtnServers, WM_SETFONT, (WPARAM)g_hUi,   TRUE);
+    SendMessageW(g_hBtnRules,   WM_SETFONT, (WPARAM)g_hUi,   TRUE);
     SendMessageW(g_hTab,        WM_SETFONT, (WPARAM)g_hUi,   TRUE);
     SendMessageW(g_hConnLog,    WM_SETFONT, (WPARAM)g_hMono, TRUE);
     SendMessageW(g_hActLog,     WM_SETFONT, (WPARAM)g_hMono, TRUE);
@@ -515,6 +562,8 @@ static void ApplyZoom(HWND hwnd)
     if (oUi)   DeleteObject(oUi);
     if (oMono) DeleteObject(oMono);
     if (oIcon) DeleteObject(oIcon);
+    if (oBold) DeleteObject(oBold);
+    if (oTitle) DeleteObject(oTitle);
     LayoutMain(hwnd);
     InvalidateRect(hwnd, NULL, TRUE);
     RedrawWindow(hwnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
@@ -553,28 +602,58 @@ static LRESULT CALLBACK ZoomSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PT
     return DefSubclassProc(h, m, w, l);
 }
 
+// Header strip (status + switch + quick access), the tab pivot, a toolbar row (search field +
+// Clear) and one card holding the active log / list. The card and the search field are painted
+// by the main window; the controls sit inset inside them.
 static void LayoutMain(HWND hwnd)
 {
     RECT rc; GetClientRect(hwnd, &rc);
-    int tabTop = Sc(6), tabH = Sc(32);       // small gap below the menu bar
-    MoveWindow(g_hTab, 0, tabTop, rc.right, tabH, TRUE);
-    int top = tabTop + tabH + Sc(6);
-    int barH = Sc(30), clearW = Sc(130), gap = Sc(6);
-    int searchW = rc.right - 4 - clearW - gap - 4;
-    int logTop = top + barH + 4;
-    int logH = rc.bottom - logTop - 4; if (logH < 0) logH = 0;
-    // search box + Clear button row, then the log below (both tabs share the same rect)
-    MoveWindow(g_hConnSearch, 4, top, searchW, barH - 6, TRUE);
-    MoveWindow(g_hActSearch,  4, top, searchW, barH - 6, TRUE);
-    MoveWindow(g_hConnClear,  4 + searchW + gap, top - 1, clearW, barH - 2, TRUE);
-    MoveWindow(g_hActClear,   4 + searchW + gap, top - 1, clearW, barH - 2, TRUE);
-    MoveWindow(g_hConnLog, 2, logTop, rc.right - 4, logH, TRUE);
-    MoveWindow(g_hActLog,  2, logTop, rc.right - 4, logH, TRUE);
-    MoveWindow(g_hFlowsClear, 4, top - 1, clearW, barH - 2, TRUE);
-    MoveWindow(g_hFlows, 2, logTop, rc.right - 4, logH, TRUE);
+    int pad = Sc(20), hdrH = Sc(72);
+    SetRect(&g_rcHeader, 0, 0, rc.right, hdrH);
+    int swW = Sc(44), swH = Sc(22), btnH = Sc(32);
+    int btnW = Sc(118), y = (hdrH - btnH) / 2;
+    int x = rc.right - pad - swW;
+    MoveWindow(g_hSwitch, x, (hdrH - swH) / 2, swW, swH, TRUE);
+    x -= Sc(20) + btnW;
+    MoveWindow(g_hBtnRules, x, y, btnW, btnH, TRUE);
+    x -= Sc(8) + btnW;
+    MoveWindow(g_hBtnServers, x, y, btnW, btnH, TRUE);
+
+    int tabTop = hdrH, tabH = Sc(40);
+    MoveWindow(g_hTab, pad, tabTop, rc.right - 2 * pad, tabH, TRUE);
+    TabCtrl_SetItemSize(g_hTab, Sc(132), tabH);
+
+    int top = tabTop + tabH + Sc(14);
+    int barH = Sc(34), clearW = Sc(120), gap = Sc(8);
+    int searchW = rc.right - 2 * pad - clearW - gap; if (searchW < 0) searchW = 0;
+    SetRect(&g_rcSearch, pad, top, pad + searchW, top + barH);
+    int editH = Sc(20), inX = Sc(36);          // room on the left for the search glyph
+    int editW = searchW - inX - Sc(10); if (editW < 0) editW = 0;
+    MoveWindow(g_hConnSearch, pad + inX, top + (barH - editH) / 2, editW, editH, TRUE);
+    MoveWindow(g_hActSearch,  pad + inX, top + (barH - editH) / 2, editW, editH, TRUE);
+    MoveWindow(g_hConnClear,  rc.right - pad - clearW, top, clearW, barH, TRUE);
+    MoveWindow(g_hActClear,   rc.right - pad - clearW, top, clearW, barH, TRUE);
+    MoveWindow(g_hFlowsClear, rc.right - pad - clearW, top, clearW, barH, TRUE);
+
+    int cardTop = top + barH + Sc(12);
+    int cardBottom = rc.bottom - pad; if (cardBottom < cardTop) cardBottom = cardTop;
+    SetRect(&g_rcCard, pad, cardTop, rc.right - pad, cardBottom);
+    int in = Sc(12);
+    int logW = rc.right - 2 * pad - 2 * in, logH = cardBottom - cardTop - 2 * in;
+    if (logW < 0) logW = 0;
+    if (logH < 0) logH = 0;
+    MoveWindow(g_hConnLog, pad + in, cardTop + in, logW, logH, TRUE);
+    MoveWindow(g_hActLog,  pad + in, cardTop + in, logW, logH, TRUE);
+    int lvW = rc.right - 2 * pad - 2, lvH = cardBottom - cardTop - 2;
+    if (lvW < 0) lvW = 0;
+    if (lvH < 0) lvH = 0;
+    MoveWindow(g_hFlows, pad + 1, cardTop + 1, lvW, lvH, TRUE);
+    InvalidateRect(hwnd, NULL, TRUE);
 }
 static void SelectTab(int idx)
 {
+    g_curTab = idx;
+    if (g_hMain) InvalidateRect(g_hMain, &g_rcSearch, TRUE);
     int c = (idx == 0) ? SW_SHOW : SW_HIDE;
     int a = (idx == 1) ? SW_SHOW : SW_HIDE;
     int f = (idx == 2) ? SW_SHOW : SW_HIDE;
@@ -595,6 +674,9 @@ static void SyncMenuChecks(HWND hwnd)
     int zh = (_wcsicmp(g_profile.language, L"zh") == 0);
     CheckMenuItem(m, IDM_LANG_EN, MF_BYCOMMAND | (zh ? MF_UNCHECKED : MF_CHECKED));
     CheckMenuItem(m, IDM_LANG_ZH, MF_BYCOMMAND | (zh ? MF_CHECKED : MF_UNCHECKED));
+    const wchar_t* th = g_profile.theme;
+    UINT sel = !_wcsicmp(th, L"light") ? IDM_THEME_LIGHT : (!_wcsicmp(th, L"dark") ? IDM_THEME_DARK : IDM_THEME_SYSTEM);
+    CheckMenuRadioItem(m, IDM_THEME_SYSTEM, IDM_THEME_DARK, sel, MF_BYCOMMAND);
 }
 
 // file dialogs
@@ -617,6 +699,164 @@ static BOOL PickFile(HWND owner, BOOL save, wchar_t* path, int cch)
 // update checker (split out)
 #include "ui/update.h"
 
+// header strip, cards, owner-drawn header buttons
+
+static int EnabledRuleCount(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_profile.ruleCount; i++) if (g_profile.rule[i].enabled) n++;
+    return n;
+}
+
+// Status dot + "Proxy is running" + profile / counts on the left of the header.
+static void PaintHeader(HDC dc)
+{
+    int pad = Sc(20);
+    RECT r = g_rcHeader;
+    FillRect(dc, &r, g_brBg);
+    int d = Sc(10), cy = r.top + Sc(26);
+    RECT dot = { pad, cy - d / 2, pad + d, cy + d / 2 };
+    COLORREF dc1 = g_proxyEnabled ? C_OKCLR : C_DIM;
+    HBRUSH b = CreateSolidBrush(dc1); HPEN pn = CreatePen(PS_SOLID, 1, dc1);
+    HBRUSH ob = (HBRUSH)SelectObject(dc, b); HPEN op = (HPEN)SelectObject(dc, pn);
+    Ellipse(dc, dot.left, dot.top, dot.right, dot.bottom);
+    SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(b); DeleteObject(pn);
+
+    SetBkMode(dc, TRANSPARENT);
+    HFONT of = (HFONT)SelectObject(dc, g_hTitle ? g_hTitle : g_hUi);
+    SetTextColor(dc, C_TEXT);
+    const wchar_t* title = T(g_proxyEnabled ? S_HDR_ON : S_HDR_OFF);
+    RECT tr = { pad + d + Sc(10), r.top + Sc(12), g_hBtnServers ? 0 : r.right, r.top + Sc(40) };
+    if (g_hBtnServers) { RECT br; GetWindowRect(g_hBtnServers, &br); MapWindowPoints(NULL, g_hMain, (POINT*)&br, 2); tr.right = br.left - Sc(12); }
+    DrawTextW(dc, title, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(dc, g_hUi);
+    SetTextColor(dc, C_DIM);
+    wchar_t sub[256];
+    _snwprintf_s(sub, 256, _TRUNCATE, T(S_HDR_SUB), g_activeProfile, g_profile.cfgCount, EnabledRuleCount());
+    RECT sr = { pad, r.top + Sc(42), tr.right, r.top + Sc(62) };
+    DrawTextW(dc, sub, -1, &sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(dc, of);
+}
+
+// The search field (rounded, with a magnifier glyph) and the content card.
+static void PaintSurfaces(HDC dc)
+{
+    if (g_curTab != 2)
+    {
+        PaintRound(dc, &g_rcSearch, Sc(8), C_FIELD, C_LINE);
+        HFONT of = (HFONT)SelectObject(dc, g_hIcon);
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, C_DIM);
+        RECT gr = { g_rcSearch.left + Sc(4), g_rcSearch.top, g_rcSearch.left + Sc(34), g_rcSearch.bottom };
+        DrawTextW(dc, L"\xE721", -1, &gr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);   // search
+        SelectObject(dc, of);
+    }
+    PaintRound(dc, &g_rcCard, Sc(10), C_PANEL, C_LINE);
+}
+
+// A switch: accent pill with the knob on the right when on, outlined pill when off.
+// g_swPos (0..100) is the animated knob position.
+static void DrawSwitch(const DRAWITEMSTRUCT* d)
+{
+    RECT r = d->rcItem;
+    HDC dc = d->hDC;
+    FillRect(dc, &r, g_brBg);
+    int h = r.bottom - r.top, w = r.right - r.left;
+    BOOL on = g_proxyEnabled;
+    BOOL hot = (d->hwndItem == g_hBtnHot);
+    COLORREF fill = on ? C_ACCENT : C_FIELD;
+    COLORREF border = on ? C_ACCENT : (hot ? C_TEXT : C_DIM);
+    PaintRound(dc, &r, h, fill, border);
+    int k = h - Sc(hot ? 8 : 10);                     // knob grows a little on hover
+    int minX = r.left + (h - k) / 2, maxX = r.right - (h - k) / 2 - k;
+    int x = minX + (maxX - minX) * g_swPos / 100;
+    RECT kn = { x, r.top + (h - k) / 2, x + k, r.top + (h - k) / 2 + k };
+    COLORREF kc = on ? (g_dark ? RGB(0, 0, 0) : RGB(255, 255, 255)) : C_DIM;
+    HBRUSH b = CreateSolidBrush(kc); HPEN pn = CreatePen(PS_SOLID, 1, kc);
+    HBRUSH ob = (HBRUSH)SelectObject(dc, b); HPEN op = (HPEN)SelectObject(dc, pn);
+    Ellipse(dc, kn.left, kn.top, kn.right, kn.bottom);
+    SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(b); DeleteObject(pn);
+    (void)w;
+}
+
+// Flat Fluent button: glyph + label, hairline border, soft hover fill.
+static void DrawFlatButton(const DRAWITEMSTRUCT* d, const wchar_t* glyph)
+{
+    RECT r = d->rcItem;
+    HDC dc = d->hDC;
+    FillRect(dc, &r, g_brBg);
+    BOOL hot = (d->hwndItem == g_hBtnHot), down = (d->itemState & ODS_SELECTED) != 0;
+    COLORREF fill = down ? C_MENUHOT : (hot ? C_TABHOT : C_PANEL);
+    PaintRound(dc, &r, Sc(8), fill, C_LINE);
+    wchar_t txt[64] = {0}; GetWindowTextW(d->hwndItem, txt, 64);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, C_TEXT);
+    HFONT of = (HFONT)SelectObject(dc, g_hUi);
+    SIZE ts; GetTextExtentPoint32W(dc, txt, lstrlenW(txt), &ts);
+    int gw = Sc(16), gap = Sc(8);
+    int x = r.left + ((r.right - r.left) - (gw + gap + ts.cx)) / 2;
+    RECT gr = { x, r.top, x + gw, r.bottom };
+    SelectObject(dc, g_hIcon);
+    SetTextColor(dc, C_DIM);
+    DrawTextW(dc, glyph, -1, &gr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, g_hUi);
+    SetTextColor(dc, C_TEXT);
+    RECT tr = { x + gw + gap, r.top, r.right, r.bottom };
+    DrawTextW(dc, txt, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, of);
+}
+
+// Hover tracking for the owner-drawn header buttons.
+static LRESULT CALLBACK HoverBtnSubProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
+{
+    (void)id; (void)ref;
+    if (m == WM_MOUSEMOVE && g_hBtnHot != h)
+    {
+        HWND old = g_hBtnHot; g_hBtnHot = h;
+        if (old) InvalidateRect(old, NULL, FALSE);
+        InvalidateRect(h, NULL, FALSE);
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, h, 0 };
+        TrackMouseEvent(&tme);
+    }
+    else if (m == WM_MOUSELEAVE && g_hBtnHot == h)
+    {
+        g_hBtnHot = NULL; InvalidateRect(h, NULL, FALSE);
+    }
+    else if (m == WM_ERASEBKGND) return 1;
+    return DefSubclassProc(h, m, w, l);
+}
+
+// Applies the profile's theme to the main window and everything in it, live.
+static void ThemeChanged(HWND hwnd)
+{
+    ThemeResolve();
+    CreateDarkBrushes();
+    SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)g_brBg);
+    ApplyWindowTheme(hwnd);
+    ThemeMainExtras();
+    ListView_SetBkColor(g_hFlows, C_PANEL);
+    ListView_SetTextBkColor(g_hFlows, C_PANEL);
+    ListView_SetTextColor(g_hFlows, C_TEXT);
+    SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    RedrawWindow(hwnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    DrawMenuBar(hwnd);
+}
+
+// Controls of the main window that need a different visual style than ThemeControl gives
+// their class: the read-only logs want themed scrollbars, not an edit frame.
+static void ThemeMainExtras(void)
+{
+    SetWindowTheme(g_hConnLog, g_dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+    SetWindowTheme(g_hActLog,  g_dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+}
+
+static void SetTheme(HWND hwnd, const wchar_t* mode)
+{
+    lstrcpynW(g_profile.theme, mode, 8);
+    SaveActive();
+    SyncMenuChecks(hwnd);
+    ThemeChanged(hwnd);
+}
+
 // Fully paints the (non-client, owner-drawn) menu bar dark: fills the bar, redraws each
 // top-item label, and draws the two quick-access glyph icons right after the last item.
 // Records the icon rects for hit-testing. Called on WM_NCPAINT / WM_NCACTIVATE / WM_SIZE.
@@ -632,7 +872,7 @@ static void DrawMenuBar2(HWND hwnd)
     if (barH <= 0) return;
 
     HDC dc = GetWindowDC(hwnd);
-    FillRect(dc, &br, g_brMenu);                       // whole bar dark
+    FillRect(dc, &br, g_brMenu);                       // whole bar in the window colour
 
     HFONT of = (HFONT)SelectObject(dc, g_hMenuFont);
     SetBkMode(dc, TRANSPARENT);
@@ -651,19 +891,9 @@ static void DrawMenuBar2(HWND hwnd)
         if (ir.right > lastRight) lastRight = ir.right;
     }
 
-    int iw = barH;                                     // square icon cells
-    int startX = lastRight + 10;
-    SetRect(&g_rcTbSet,   startX,          br.top, startX + iw,          br.top + barH);
-    SetRect(&g_rcTbRules, startX + iw + 2, br.top, startX + iw + 2 + iw, br.top + barH);
-    SelectObject(dc, g_hIcon);
-    const wchar_t* glyph[2] = { L"\xE713", L"\xE8FD" }; // gear, list
-    RECT* r[2] = { &g_rcTbSet, &g_rcTbRules };
-    for (int i = 0; i < 2; i++)
-    {
-        FillRect(dc, r[i], (g_tbHot == i) ? g_brMenuHot : g_brMenu);
-        SetTextColor(dc, (g_tbHot == i) ? C_TEXT : C_DIM);
-        DrawTextW(dc, glyph[i], -1, r[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
+    (void)lastRight;
+    // the quick-access icons moved to the header (Proxy Servers / Rules buttons)
+    SetRectEmpty(&g_rcTbSet); SetRectEmpty(&g_rcTbRules);
     SelectObject(dc, of);
     ReleaseDC(hwnd, dc);
 }
@@ -681,7 +911,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ChangeWindowMessageFilterEx(hwnd, g_wmTaskbarCreated, MSGFLT_ALLOW, NULL);
         MakeFonts();
         g_hTab = CreateWindowExW(0, WC_TABCONTROLW, NULL,
-                                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_OWNERDRAWFIXED,
+                                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH,
                                  0, 0, 0, 0, hwnd, NULL, g_hInst, NULL);
         SendMessageW(g_hTab, WM_SETFONT, (WPARAM)g_hUi, TRUE);
         TCITEMW ti; ti.mask = TCIF_TEXT;
@@ -692,7 +922,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SendMessageW(g_hFlows, WM_SETFONT, (WPARAM)g_hUi, TRUE);
     SendMessageW(g_hFlowsClear, WM_SETFONT, (WPARAM)g_hUi, TRUE);
 
-        DWORD es = WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER;
+        DWORD es = WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL;   // borderless: sits in a card
         g_hConnLog = CreateWindowExW(0, L"EDIT", NULL, es | WS_VISIBLE, 0, 0, 0, 0, hwnd, NULL, g_hInst, NULL);
         g_hActLog  = CreateWindowExW(0, L"EDIT", NULL, es,               0, 0, 0, 0, hwnd, NULL, g_hInst, NULL);
         SendMessageW(g_hConnLog, WM_SETFONT, (WPARAM)g_hMono, TRUE);
@@ -716,6 +946,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowSubclass(g_hActLog,     ZoomSubclass, 1, (DWORD_PTR)hwnd);
         SetWindowSubclass(g_hConnSearch, ZoomSubclass, 1, (DWORD_PTR)hwnd);
         SetWindowSubclass(g_hActSearch,  ZoomSubclass, 1, (DWORD_PTR)hwnd);
+        // Header: the main switch (same command as Proxy > Enable ProxyBridge) and two quick buttons.
+        SetWindowLongW(hwnd, GWL_STYLE, GetWindowLongW(hwnd, GWL_STYLE) | WS_CLIPCHILDREN);
+        g_hSwitch     = CreateWindowExW(0, L"BUTTON", T(S_M_ENABLE), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0,0,0,0, hwnd, (HMENU)(UINT_PTR)IDM_PROXY_ENABLE,   g_hInst, NULL);
+        g_hBtnServers = CreateWindowExW(0, L"BUTTON", T(S_HDR_SERVERS), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0,0,0,0, hwnd, (HMENU)(UINT_PTR)IDM_PROXY_SETTINGS, g_hInst, NULL);
+        g_hBtnRules   = CreateWindowExW(0, L"BUTTON", T(S_HDR_RULES),   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0,0,0,0, hwnd, (HMENU)(UINT_PTR)IDM_PROXY_RULES,    g_hInst, NULL);
+        SendMessageW(g_hBtnServers, WM_SETFONT, (WPARAM)g_hUi, TRUE);
+        SendMessageW(g_hBtnRules,   WM_SETFONT, (WPARAM)g_hUi, TRUE);
+        SetWindowSubclass(g_hSwitch,     HoverBtnSubProc, 2, 0);
+        SetWindowSubclass(g_hBtnServers, HoverBtnSubProc, 2, 0);
+        SetWindowSubclass(g_hBtnRules,   HoverBtnSubProc, 2, 0);
+        g_swPos = g_proxyEnabled ? 100 : 0;
+        SendMessageW(g_hConnLog, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(Sc(4), Sc(4)));
+        SendMessageW(g_hActLog,  EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(Sc(4), Sc(4)));
         LogStoreInit(&g_connStore, g_hConnLog);
         LogStoreInit(&g_actStore,  g_hActLog);
         SetTimer(hwnd, TIMER_LOG, 200, NULL);   // batch log updates ~5x/sec
@@ -727,18 +970,35 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
             g_hMenuFont = CreateFontIndirectW(&ncm.lfMenuFont);
 
-        // Dark theme: elevate to immersive dark mode, dark scrollbars on the log edits,
-        // and hover tracking for the owner-drawn tabs.
-        InitDarkMode(hwnd);
-        SetWindowTheme(g_hConnLog, L"DarkMode_Explorer", NULL);
-        SetWindowTheme(g_hActLog,  L"DarkMode_Explorer", NULL);
-        SetWindowTheme(g_hTab,     L"DarkMode_Explorer", NULL);
+        // Theme: title bar / corners / scrollbars per the light or dark palette, and the
+        // self-painted tab pivot (with hover tracking).
+        ApplyWindowTheme(hwnd);
+        ThemeMainExtras();
         SetWindowSubclass(g_hTab, TabSubProc, 1, 0);
 
         LayoutMain(hwnd); SelectTab(0);
         return 0;
     }
     case WM_SIZE:  LayoutMain(hwnd); DrawMenuBar2(hwnd); return 0;
+    case WM_ERASEBKGND:
+    {
+        RECT rc; GetClientRect(hwnd, &rc);
+        FillRect((HDC)wp, &rc, g_brBg);
+        return 1;
+    }
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(hwnd, &ps);
+        PaintHeader(dc);
+        PaintSurfaces(dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_SETTINGCHANGE:
+        // Windows switched between light and dark app mode: follow it when the theme is "system".
+        if (lp && !lstrcmpiW((LPCWSTR)lp, L"ImmersiveColorSet") && _wcsicmp(g_profile.theme, L"light") && _wcsicmp(g_profile.theme, L"dark"))
+            ThemeChanged(hwnd);
+        break;
     case WM_MOUSEWHEEL:
         if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)
         {
@@ -752,8 +1012,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CTLCOLORBTN:
     case WM_CTLCOLORSTATIC:
     {
-        HDC dc = (HDC)wp;
+        // search fields sit on the field fill, the (read-only) logs on the card
+        HDC dc = (HDC)wp; HWND c = (HWND)lp;
         SetTextColor(dc, C_TEXT);
+        if (c == g_hConnSearch || c == g_hActSearch) { SetBkColor(dc, C_FIELD); return (LRESULT)g_brField; }
+        if (c == g_hConnLog || c == g_hActLog)       { SetBkColor(dc, C_PANEL); return (LRESULT)g_brPanel; }
         SetBkColor(dc, C_BG);
         return (LRESULT)g_brBg;
     }
@@ -793,6 +1056,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             DrawTextW(d->hDC, txt ? txt : L"", -1, &d->rcItem, f);
             SelectObject(d->hDC, of);
             return TRUE;
+        }
+        if (d->CtlType == ODT_BUTTON)
+        {
+            if (d->hwndItem == g_hSwitch)     { DrawSwitch(d); return TRUE; }
+            if (d->hwndItem == g_hBtnServers) { DrawFlatButton(d, L"\xE968"); return TRUE; }   // network
+            if (d->hwndItem == g_hBtnRules)   { DrawFlatButton(d, L"\xE8FD"); return TRUE; }   // list
         }
         if (d->CtlType == ODT_TAB || d->hwndItem == g_hTab)
         {
@@ -879,6 +1148,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_TIMER:
+        if (wp == TIMER_SWITCH)
+        {
+            int target = g_proxyEnabled ? 100 : 0;
+            int step = 20;
+            if (g_swPos < target) g_swPos = min(target, g_swPos + step);
+            else if (g_swPos > target) g_swPos = max(target, g_swPos - step);
+            InvalidateRect(g_hSwitch, NULL, FALSE);
+            if (g_swPos == target) KillTimer(hwnd, TIMER_SWITCH);
+            return 0;
+        }
         if (wp == TIMER_FLOWS) { if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) FlowsPollAsync(); return 0; }   // only while the Live Connections tab is open
         if (wp == TIMER_LOG)
         {
@@ -932,8 +1211,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         switch (id)
         {
         case IDC_FLOWS_CLEAR:    FlowsClearClosed(); return 0;
-        case IDM_PROXY_SETTINGS: DialogBoxW(g_hInst, MAKEINTRESOURCEW(IDD_SERVERS), hwnd, ServersDlgProc); return 0;
-        case IDM_PROXY_RULES:    DialogBoxW(g_hInst, MAKEINTRESOURCEW(IDD_RULES),   hwnd, RulesDlgProc);   return 0;
+        case IDM_PROXY_SETTINGS: DialogBoxW(g_hInst, MAKEINTRESOURCEW(IDD_SERVERS), hwnd, ServersDlgProc); InvalidateRect(hwnd, &g_rcHeader, FALSE); return 0;
+        case IDM_PROXY_RULES:    DialogBoxW(g_hInst, MAKEINTRESOURCEW(IDD_RULES),   hwnd, RulesDlgProc);   InvalidateRect(hwnd, &g_rcHeader, FALSE); return 0;
+        case IDM_THEME_SYSTEM: SetTheme(hwnd, L"system"); return 0;
+        case IDM_THEME_LIGHT:  SetTheme(hwnd, L"light");  return 0;
+        case IDM_THEME_DARK:   SetTheme(hwnd, L"dark");   return 0;
         case IDM_PROXY_ENABLE:
             g_proxyEnabled = !g_proxyEnabled;
             g_api.SetEnabled(g_proxyEnabled);
@@ -1060,6 +1342,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_hUi)   DeleteObject(g_hUi);
         if (g_hIcon) DeleteObject(g_hIcon);
         if (g_hMenuFont) DeleteObject(g_hMenuFont);
+        if (g_hUiBold) DeleteObject(g_hUiBold);
+        if (g_hTitle)  DeleteObject(g_hTitle);
+        KillTimer(hwnd, TIMER_SWITCH);
         if (g_brBg)     DeleteObject(g_brBg);
         if (g_brPanel)  DeleteObject(g_brPanel);
         if (g_brTab)    DeleteObject(g_brTab);
@@ -1068,6 +1353,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_brAccent) DeleteObject(g_brAccent);
         if (g_brMenu)   DeleteObject(g_brMenu);
         if (g_brMenuHot)DeleteObject(g_brMenuHot);
+        if (g_brField)  DeleteObject(g_brField);
         PostQuitMessage(0);
         return 0;
     }

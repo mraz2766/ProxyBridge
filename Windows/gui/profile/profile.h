@@ -60,7 +60,8 @@ typedef struct PBProfile {
     int      closeToTray;
     int      fontZoom;            // UI/log text zoom in percent (60-300), 100 = DPI default
     UINT32   nextCfgId;           // next stable proxy-config id to hand out (persisted; ids are never reused)
-    wchar_t  language[8];         // "en" | "zh"
+    wchar_t  language[8];         // "en" | "zh" (Simplified Chinese is the default)
+    wchar_t  theme[8];            // "system" | "light" | "dark"
     PBConfig cfg[PB_MAX_CFG];   int cfgCount;
     PBRule   rule[PB_MAX_RULE]; int ruleCount;
     PBFilter filter[PB_MAX_FILTER]; int filterCount;
