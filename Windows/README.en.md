@@ -12,6 +12,7 @@ Universal proxy client for Windows applications - route any application through 
 - [Installation](#installation)
   - [Requirements](#requirements)
   - [Install](#install)
+  - [One-step build and install (from source)](#one-step-build-and-install-from-source)
   - [First launch](#first-launch)
 - [Quick Start](#quick-start)
 - [Using the App](#using-the-app)
@@ -48,6 +49,15 @@ Universal proxy client for Windows applications - route any application through 
    - installs the **ProxyBridge Service** (`ProxyBridgeSvc`), which owns the WinDivert driver and starts with Windows
    - creates the local group **ProxyBridge Users** and adds the account signed in at the console
    - creates a Start Menu shortcut
+
+### One-step build and install (from source)
+
+To run the latest source, or to make updating easy, use the scripts in this folder:
+
+- Double-click **`install.cmd`** and choose **[1] Install / update** (pull the latest code, build, install silently), **[2] Build only**, **[3] Run portable** or **[4] Uninstall**.
+- To update later, double-click **`update.cmd`** (the same as choosing "Install / update").
+- The script asks for administrator rights and, when missing, sets up Visual Studio 2022 Build Tools (C++, through winget), WinDivert 2.2.2-A (`C:\WinDivert-2.2.2-A`) and NSIS with the EnVar plugin. Every download is checked against its SHA256.
+- Each run writes a log to `logs\`. From PowerShell: `.\install.ps1 -Mode Install -Yes` (no questions), `-NoPull` (keep the current code), `-RunTests` (run the tests before building); see the header of the script.
 
 ### First launch
 
