@@ -78,7 +78,7 @@ The iOS app is still in testing, so there is no public release for it yet. You c
 ## Screenshots
 
 - [macOS screenshots](MacOS/README.md#overview)
-- [Windows screenshots](Windows/README.md#usage)
+- Windows guide: [简体中文](Windows/README.md#使用说明) / [English](Windows/README.en.md#using-the-app)
 - [Linux screenshots](Linux/README.md#gui-application)
 - [iOS screenshots](iOS/README.md#screenshots)
 - [Android screenshots](Android/README.md#screenshots)
